@@ -132,6 +132,7 @@ def test_other_pipes_that_read_everything_are_fine():
         # strings and heredocs the mask reads right
         ('cd "$(git rev-parse --show-toplevel)" && pytest | grep x | tail',
          'cd "$(git rev-parse --show-toplevel)" && pytest | _osop_filter grep x | tail'),
+        ('pytest | grep -F "(" | tail', 'pytest | _osop_filter grep -F "(" | tail'),  # a bracket, no `$(`
         ("python - <<'EOF'\nprint(1)\nEOF\npytest | grep x | tail",
          "python - <<'EOF'\nprint(1)\nEOF\npytest | _osop_filter grep x | tail"),
     ],

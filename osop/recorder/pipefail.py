@@ -91,7 +91,7 @@ def _misread(command: str, masked: str) -> bool:
         return True
     if "\\|" in masked:
         return True
-    return any(s.startswith('"') and s.count("(") > s.count(")") for s in _QUOTED.findall(command))
+    return any(s.startswith('"') and "$(" in s and s.count("(") > s.count(")") for s in _QUOTED.findall(command))
 
 
 def _stops_early(raw_segment: str) -> bool:
