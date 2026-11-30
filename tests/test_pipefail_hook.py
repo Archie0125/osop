@@ -182,15 +182,15 @@ def _run_with_fake_pytest(command: str, printed: str, status: int) -> subprocess
 
 
 @pytest.mark.skipif(_bash() is None, reason="needs bash")
-@pytest.mark.parametrize("printed, status, fails", [
-    ("3 passed", 0, False),
-    ("", 0, False),  # the grep lets nothing through: with pipefail alone this would fail
-    ("1 failed", 1, True),  # as written, tail's exit 0 hides it
-    ("", 1, True),
+@pytest.mark.parametrize("printed, status", [
+    ("3 passed", 0),
+    ("", 0),  # the grep lets nothing through: with pipefail alone this would fail
+    ("1 failed", 1),  # as written, tail's exit 0 hides it
+    ("", 1),
 ])
-def test_under_bash_the_runner_decides(printed, status, fails):
+def test_under_bash_the_runner_decides(printed, status):
     command = with_pipefail("pytest 2>&1 | grep -E 'passed|failed' | tail -1", filter_grep=True)
-    assert (_run_with_fake_pytest(command, printed, status).returncode != 0) == fails
+    assert _run_with_fake_pytest(command, printed, status).returncode == status
 
 
 @pytest.mark.skipif(_bash() is None, reason="needs bash")
