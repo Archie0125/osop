@@ -129,6 +129,11 @@ def test_other_pipes_that_read_everything_are_fine():
         ("(pytest | grep x) | tail", "(pytest | _osop_filter grep x) | tail"),
         # another pipeline under the same prefix
         ("git log | grep x | wc -l; pytest | tail -1", "git log | _osop_filter grep x | wc -l; pytest | tail -1"),
+        # strings and heredocs the mask reads right
+        ('cd "$(git rev-parse --show-toplevel)" && pytest | grep x | tail',
+         'cd "$(git rev-parse --show-toplevel)" && pytest | _osop_filter grep x | tail'),
+        ("python - <<'EOF'\nprint(1)\nEOF\npytest | grep x | tail",
+         "python - <<'EOF'\nprint(1)\nEOF\npytest | _osop_filter grep x | tail"),
     ],
 )
 def test_a_grep_in_the_middle_is_called_through_the_filter(command, rewritten):
@@ -145,6 +150,11 @@ def test_a_grep_in_the_middle_is_called_through_the_filter(command, rewritten):
         "npm test 2>&1 | rg passed | tail -3",  # only grep is filtered
         # a `case` pattern list looks like a pipe; a word put into it would break the command
         "pytest | tail -3\ncase $t in\n  rg | grep | ack) echo ok ;;\nesac",
+        # strings the mask does not see: the word would land in text
+        "cat <<\\EOF > t.sh\npytest | grep x | tail -1\nEOF",
+        "cat <<'E-O-F' > t.sh\npytest | grep x | tail -1\nE-O-F",
+        "pytest 2>&1 | grep -E passed\\|grep | tail -1",
+        'echo "a $(echo "p | grep x | t")"; pytest | tail -1',
         "pytest 2>&1 | grep -E 'passed|failed' | head -3",  # head still stops early
     ],
 )
@@ -184,10 +194,14 @@ def test_under_bash_the_runner_decides(printed, status, fails):
 
 
 @pytest.mark.skipif(_bash() is None, reason="needs bash")
-def test_under_bash_a_grep_error_still_fails():
+@pytest.mark.parametrize("status", [0, 1])
+def test_under_bash_a_grep_error_leaves_the_runners_status(status):
+    # A grep that refuses its pattern (or, on macOS, `-P`): as written the pipe exited 0 whatever the runner did.
+    # The fake runner prints nothing, so it cannot die of a broken pipe.
     command = with_pipefail("pytest 2>&1 | grep -E '(' | tail -1", filter_grep=True)
-    result = _run_with_fake_pytest(command, "3 passed", 0)
-    assert result.returncode != 0 and result.stderr.startswith(b"grep: "), result  # grep ran and refused the regex
+    result = subprocess.run([_bash(), "--noprofile", "--norc", "-c", f"pytest() {{ return {status}; }}; " + command],
+                            capture_output=True, timeout=60)
+    assert result.returncode == status and result.stderr.startswith(b"grep: "), result
 
 
 @pytest.mark.parametrize("mode, filtered", [

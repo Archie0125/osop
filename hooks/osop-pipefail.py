@@ -7,7 +7,7 @@ A runner piped into a reader that stops early (head, read, a shell loop, grep -q
 is left alone: it would die of a broken pipe, and pipefail would turn a passing run into a failure. So is a
 pipeline with anything but a pass-through tool (tail, tee, cat, wc, cut, tr, sort, uniq, sed, awk, …) before
 its last segment: a filter such as `grep -E 'error|warning'` exits 1 when nothing comes through. In
-bypassPermissions and auto mode a grep there is called through a function that ignores just that status;
+bypassPermissions and auto mode a grep there is called through a function that ignores its status;
 other modes ask about or deny a command that defines a function, so there the pipeline stays as written.
 
 The package does not install this. Wiring it in changes settings.json, so that is the owner's call. To use

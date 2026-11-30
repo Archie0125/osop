@@ -9,8 +9,10 @@ import re
 
 from osop.recorder.receipt import (
     _BUILD_RUNNER,
+    _HEREDOC,
     _LINT_RUNNER,
     _PIPEFAIL,
+    _QUOTED,
     _RUN_PREFIX,
     _TEST_RUNNER,
     HOOK_FILTER,
@@ -46,8 +48,8 @@ def with_pipefail(command: str, filter_grep: bool = False) -> str | None:
     uniq, sed, awk, …): a filter in the middle exits 1 when nothing comes through (`ruff check . | grep -E
     'error|warning' | tail`, or a `grep -v` that drops the only line), and pipefail would fail that too.
 
-    With filter_grep, a grep in the middle is called through a function defined in the prefix that turns
-    exactly that status into 0, so only a real grep error (2) still fails the pipe. Claude Code's permission
+    With filter_grep, a grep in the middle is called through a function defined in the prefix that turns its
+    status into 0: the runner's status decides, as the hook intends, and grep's never did. Claude Code's permission
     check cannot read a function definition: it asks (default mode) or denies (dontAsk) such a command, so
     the hook sets filter_grep only where nothing is asked (bypassPermissions, auto).
     """
@@ -60,7 +62,7 @@ def with_pipefail(command: str, filter_grep: bool = False) -> str | None:
         return None
     # The prefix governs every pipeline in the command, not only the runner's, so every one must be safe.
     # A `case` pattern list (`rg | grep)`) splits like a pipe, and a word put into it breaks the command.
-    filter_grep = filter_grep and not re.search(r"\bcase\b", masked)
+    filter_grep = filter_grep and not re.search(r"\bcase\b", masked) and not _misread(command, masked)
     greps = []
     for start, end in _statements(masked):
         cuts = [pipe.end() for pipe in _PIPE.finditer(masked, start, end)]
@@ -79,6 +81,17 @@ def with_pipefail(command: str, filter_grep: bool = False) -> str | None:
 
 
 _GREP = ("grep", "egrep", "fgrep")
+
+
+def _misread(command: str, masked: str) -> bool:
+    """Shapes whose strings the mask does not see, so a word inserted at a "pipe" could land in text (a heredoc
+    body written to a file): a heredoc delimiter it does not know (`<<\\EOF`, `<<'E-O-F'`), an escaped `\\|`
+    outside quotes, a double-quoted `$(…)` that holds quotes of its own."""
+    if any(not _HEREDOC.match(command, m.start()) for m in re.finditer(r"(?<!<)<<(?!<)", command)):
+        return True
+    if "\\|" in masked:
+        return True
+    return any(s.startswith('"') and s.count("(") > s.count(")") for s in _QUOTED.findall(command))
 
 
 def _stops_early(raw_segment: str) -> bool:
