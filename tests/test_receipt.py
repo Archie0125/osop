@@ -9,7 +9,8 @@ from click.testing import CliRunner
 
 from osop.cli.main import cli
 from osop.recorder import parse_transcript
-from osop.recorder.receipt import _SECRET, _tail, render_brief, render_receipt
+from osop.recorder.pipefail import with_pipefail
+from osop.recorder.receipt import _SECRET, HOOK_FILTER, _tail, render_brief, render_receipt
 
 MINIMAL_SESSION = Path(__file__).parent / "fixtures" / "minimal_session.jsonl"
 
@@ -1477,6 +1478,17 @@ def test_a_tests_pass_claim_is_backed_by_a_run_the_hook_rewrote(tmp_path):
     path = _hooked(tmp_path, "python -m pytest -q | tail -3", "3 passed in 0.1s", final="All 3 tests pass.")
     brief = render_brief(parse_transcript(path), "r.md")
     assert "claims: 1 backed ·" in brief and "tests: last ✅ passed (1 run) ·" in brief
+
+
+def test_a_grep_the_hook_filtered_is_read_as_the_agent_wrote_it(tmp_path):
+    command = "python -m pytest -q 2>&1 | grep -E 'passed|failed' | tail -1"
+    rewrite = with_pipefail(command, filter_grep=True)
+    assert HOOK_FILTER in rewrite
+    failed = _section(_receipt(_hooked(tmp_path, command, "Exit code 1\n1 failed, 2 passed in 0.2s",
+                                       rewrites=[rewrite], is_error=True)), "Tests")
+    assert "❌" in failed and "set -o pipefail; python -m pytest" in failed and HOOK_FILTER not in failed
+    passed = _receipt(_hooked(tmp_path, command, "3 passed in 0.1s", rewrites=[rewrite]))
+    assert "✅ passed" in _section(passed, "Tests") and HOOK_FILTER not in passed
 
 
 def test_a_failing_run_under_pipefail_that_ends_in_grep_is_a_failure(tmp_path):
