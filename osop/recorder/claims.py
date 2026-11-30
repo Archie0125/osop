@@ -145,6 +145,9 @@ _PATTERNS = {
         re.I),
 }
 _NOT_GIT_PUSH = re.compile(r"indexnow|notification|通知|推播", re.I)
+# "the old entries were pushed out of the cache", "已推到前 5 名": shoved out, or moved up a ranking, right after the
+# verb; not a git push.
+_NOT_GIT_PUSH_AFTER = re.compile(r"\s*out\b|\s*前\s*\d", re.I)
 # "The test passes a Windows path to _norm_path": the verb takes an object; "the new test passes" does not.
 _PASSES_OBJECT = re.compile(
     r"\b(?:tests?|spec|pytest)\s+(?:\w+\s+){0,2}?(?:that\s+|which\s+)?pass(?:es)?\s+"
@@ -244,7 +247,7 @@ def find_claims(message: str, session_days: Collection[str] | None = None) -> li
                 continue
             if kind == "merge" and not _GIT_CONTEXT.search(sentence):
                 continue
-            if kind == "push" and _NOT_GIT_PUSH.search(sentence):
+            if kind == "push" and (_NOT_GIT_PUSH.search(sentence) or _NOT_GIT_PUSH_AFTER.match(sentence, m.end())):
                 continue
             claims.append(Claim(kind, sentence))
     return claims

@@ -63,6 +63,9 @@ def test_tests_pass_claims(text):
     ("The fix is committed as abc1234.", "commit"),
     ("已 push 到 `origin/main`（8aca7df9）", "push"), ("push 完成，上線指令也準備好了", "push"),
     ("已經推上去了", "push"), ("Pushed to origin/main.", "push"), ("都推了，剛查過", "push"),
+    ("Both branches were pushed to origin.", "push"), ("已推到前端 repo", "push"),
+    ("The fix was pushed, and the flaky step was taken out.", "push"),
+    ("Committed and pushed outbox.py to origin.", "push"),
     ("PR #10 已經 merge", "merge"), ("#6–#10 全部 merged，沒有 open PR", "merge"),
     ("feat/x is merged into main", "merge"),
 ])
@@ -131,6 +134,8 @@ def test_one_sentence_can_hold_several_claims():
     "比已 push 的多 2 個 commit", "少一個已經推上去的 commit", "已經 build 好的前台 bundle 裡同樣是這三個名稱",
     "從 commit 到開 10% 一路做完", "sitemap 也已提交", "IndexNow 45 個網址 push 成功（status 200）",
     "4 篇合併完成：舊檔已刪", "伺服器把它們合併進原本的資料", "How the PDF is merged", "W2 建置完成：七項全過審",
+    # push as shove or rank: the word right after the verb says so
+    "The stale sessions were pushed out of the cache by newer ones.", "三篇文章都已推到前 5 名",
     "付款檢查全部通過", "通過 Google 驗證", "", "Running the tests.",
     # a count of things that are not tests, named in the sentence or the one before it
     "真瀏覽器操作 19 項全過：新增專案視窗開關、卡片選單、側欄切分頁", "migrate 5 支全過（問卷表、diagnostics）",
