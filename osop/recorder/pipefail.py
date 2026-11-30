@@ -7,7 +7,19 @@ hooks/osop-pipefail.py applies this as a Claude Code PreToolUse hook.
 
 import re
 
-from osop.recorder.receipt import _BUILD_RUNNER, _LINT_RUNNER, _PIPEFAIL, _RUN_PREFIX, _TEST_RUNNER, _checks, _mask
+from osop.recorder.receipt import (
+    _BUILD_RUNNER,
+    _HEREDOC,
+    _LINT_RUNNER,
+    _PIPEFAIL,
+    _QUOTED,
+    _RUN_PREFIX,
+    _TEST_RUNNER,
+    HOOK_FILTER,
+    HOOK_PREFIX,
+    _checks,
+    _mask,
+)
 
 _RUNNER = re.compile(_RUN_PREFIX + rf"(?:{_TEST_RUNNER}|{_LINT_RUNNER}|{_BUILD_RUNNER})\b")
 _PIPE = re.compile(r"(?<!\|)\|(?!\|)")
@@ -25,7 +37,7 @@ _PASS_THROUGH = frozenset((
 ))
 
 
-def with_pipefail(command: str) -> str | None:
+def with_pipefail(command: str, filter_grep: bool = False) -> str | None:
     """The command behind `set -o pipefail; `, or None when it should run as written.
 
     None when no runner is piped, when the command already sets or unsets pipefail (the agent is handling it),
@@ -35,6 +47,11 @@ def with_pipefail(command: str) -> str | None:
     segment before the last is anything but a known pass-through tool (tail, tee, cat, wc, cut, tr, sort,
     uniq, sed, awk, …): a filter in the middle exits 1 when nothing comes through (`ruff check . | grep -E
     'error|warning' | tail`, or a `grep -v` that drops the only line), and pipefail would fail that too.
+
+    With filter_grep, a grep in the middle is called through a function defined in the prefix that turns its
+    status into 0: the runner's status decides, as the hook intends, and grep's never did. Claude Code's permission
+    check cannot read a function definition: it asks (default mode) or denies (dontAsk) such a command, so
+    the hook sets filter_grep only where nothing is asked (bypassPermissions, auto).
     """
     masked = _mask(command)
     if _PIPEFAIL.search(masked):
@@ -44,12 +61,47 @@ def with_pipefail(command: str) -> str | None:
                for r in _RUNNER.finditer(masked) if _checks(masked, r)):
         return None
     # The prefix governs every pipeline in the command, not only the runner's, so every one must be safe.
+    # A `case` pattern list (`rg | grep)`) splits like a pipe, and a word put into it breaks the command.
+    filter_grep = filter_grep and not re.search(r"\bcase\b", masked) and not _misread(command, masked)
+    greps = []
     for start, end in _statements(masked):
         cuts = [pipe.end() for pipe in _PIPE.finditer(masked, start, end)]
         for i, (a, b) in enumerate(zip(cuts, cuts[1:] + [end], strict=False)):
-            if _unsafe(masked[a:b], command[a:b], last=i == len(cuts) - 1):
+            last = i == len(cuts) - 1
+            lead = a + _LEADING.match(masked[a:b]).end()
+            if filter_grep and not last and _tool(masked[lead:b]) in _GREP and not _stops_early(command[lead:b]):
+                greps.append(lead)
+            elif _unsafe(masked[a:b], command[a:b], last=last):
                 return None
-    return f"set -o pipefail; {command}"
+    if not greps:
+        return f"set -o pipefail; {command}"
+    for pos in reversed(greps):
+        command = f"{command[:pos]}{HOOK_FILTER} {command[pos:]}"
+    return HOOK_PREFIX + command
+
+
+_GREP = ("grep", "egrep", "fgrep")
+
+
+def _misread(command: str, masked: str) -> bool:
+    """Shapes whose strings the mask does not see, so a word inserted at a "pipe" could land in text (a heredoc
+    body written to a file): a heredoc delimiter it does not know (`<<\\EOF`, `<<'E-O-F'`), an escaped `\\|`
+    outside quotes, a double-quoted `$(…)` that holds quotes of its own."""
+    if any(not _HEREDOC.match(command, m.start()) for m in re.finditer(r"(?<!<)<<(?!<)", command)):
+        return True
+    if "\\|" in masked:
+        return True
+    return any(s.startswith('"') and "$(" in s and s.count("(") > s.count(")") for s in _QUOTED.findall(command))
+
+
+def _stops_early(raw_segment: str) -> bool:
+    # Quotes removed: the shell passes `"-q"` as -q. A pattern that merely looks like a flag leaves the pipe alone.
+    return bool(_GREP_STOPS.search(re.sub(r"[\"']", "", raw_segment)))
+
+
+def _tool(body: str) -> str:
+    words = body.split()
+    return re.sub(r".*/", "", words[0]).rstrip(")") if words else ""
 
 
 def _statement_end(masked: str, pos: int) -> int:
@@ -80,8 +132,7 @@ def _unsafe(masked_segment: str, raw_segment: str, last: bool) -> bool:
     any segment may not close its input before the runner is done writing.
     """
     body = _LEADING.sub("", masked_segment, count=1)
-    words = body.split()
-    tool = re.sub(r".*/", "", words[0]).rstrip(")") if words else ""
+    tool = _tool(body)
     if not last and tool not in _PASS_THROUGH:
         return True
     if tool in ("head", "read", "while", "until"):

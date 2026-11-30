@@ -120,6 +120,11 @@ _DOUBT = re.compile(
 _CHECKER_COUNT = re.compile(r"(?i)[1-9]\d*[ \t]+errors?")
 _CHECKER_LEAD = re.compile(r"(?:Found[ \t]+|\()$")
 _PIPEFAIL = re.compile(r"\bset\s+([-+])[a-z]*o\s+pipefail\b")
+# The pipefail hook calls a grep in the middle of a pipe through this function, so that grep's own status ("no match",
+# or an option this grep lacks) cannot fail the pipe; the runner's still does (pipefail.py). The receipt reads the
+# command without it.
+HOOK_FILTER = "_osop_filter"
+HOOK_PREFIX = f'set -o pipefail; {HOOK_FILTER}() ( "$@" || true ); '
 _ERREXIT = re.compile(r"\bset\s+(?:-[A-Za-z]*e|-o\s+errexit\b)")
 # Steps that cannot fail without saying so: `set` options, `cd` (which prints `cd:`), and variable assignments
 # without a command substitution (`D=$(mktemp -d)` fails when mktemp does).
@@ -1669,8 +1674,12 @@ def _exit_text(tc: ToolCall) -> str:
 
 
 def _command(tc: ToolCall) -> str:
-    """The command that ran: a PreToolUse hook's replacement (the pipefail hook's `set -o pipefail; …`) if any."""
-    return tc.hook_command or str(tc.input.get("command", ""))
+    """The command that ran: a PreToolUse hook's replacement (the pipefail hook's `set -o pipefail; …`) if any,
+    with the hook's grep wrapper taken out again."""
+    command = tc.hook_command or str(tc.input.get("command", ""))
+    if command.startswith(HOOK_PREFIX):
+        return "set -o pipefail; " + command[len(HOOK_PREFIX):].replace(HOOK_FILTER + " ", "")
+    return command
 
 
 def _subject(tc: ToolCall) -> str:

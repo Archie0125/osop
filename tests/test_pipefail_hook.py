@@ -5,6 +5,7 @@ The package does not install it: wiring it into settings.json is the owner's dec
 """
 
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from osop.recorder.pipefail import with_pipefail
+from osop.recorder.receipt import HOOK_PREFIX
 
 HOOK = Path(__file__).parent.parent / "hooks" / "osop-pipefail.py"
 
@@ -113,6 +115,113 @@ def test_a_pipe_into_head_anywhere_leaves_the_whole_command_alone(command):
 def test_other_pipes_that_read_everything_are_fine():
     command = "git status | cat; pytest | tail -3"
     assert with_pipefail(command) == "set -o pipefail; " + command
+
+
+@pytest.mark.parametrize(
+    "command, rewritten",
+    [
+        ("ruff check . 2>&1 | grep -E 'error|warning' | tail -20",
+         "ruff check . 2>&1 | _osop_filter grep -E 'error|warning' | tail -20"),
+        ("ruff check . | grep -v 'All checks passed' | tail -20",
+         "ruff check . | _osop_filter grep -v 'All checks passed' | tail -20"),
+        ("pytest |& egrep -v x | /usr/bin/grep -c y | tail",
+         "pytest |& _osop_filter egrep -v x | _osop_filter /usr/bin/grep -c y | tail"),
+        ("(pytest | grep x) | tail", "(pytest | _osop_filter grep x) | tail"),
+        # another pipeline under the same prefix
+        ("git log | grep x | wc -l; pytest | tail -1", "git log | _osop_filter grep x | wc -l; pytest | tail -1"),
+        # strings and heredocs the mask reads right
+        ('cd "$(git rev-parse --show-toplevel)" && pytest | grep x | tail',
+         'cd "$(git rev-parse --show-toplevel)" && pytest | _osop_filter grep x | tail'),
+        ('pytest | grep -F "(" | tail', 'pytest | _osop_filter grep -F "(" | tail'),  # a bracket, no `$(`
+        ("python - <<'EOF'\nprint(1)\nEOF\npytest | grep x | tail",
+         "python - <<'EOF'\nprint(1)\nEOF\npytest | _osop_filter grep x | tail"),
+    ],
+)
+def test_a_grep_in_the_middle_is_called_through_the_filter(command, rewritten):
+    assert with_pipefail(command) is None
+    assert with_pipefail(command, filter_grep=True) == HOOK_PREFIX + rewritten
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm test 2>&1 | grep -m1 passed | tail -3",  # stops reading early: the runner dies of a broken pipe
+        "npm test 2>&1 | grep -q passed | cat",
+        'npm test 2>&1 | grep "-m" 1 passed | tail -3',  # the shell passes "-m" as -m
+        "npm test 2>&1 | rg passed | tail -3",  # only grep is filtered
+        # a `case` pattern list looks like a pipe; a word put into it would break the command
+        "pytest | tail -3\ncase $t in\n  rg | grep | ack) echo ok ;;\nesac",
+        # strings the mask does not see: the word would land in text
+        "cat <<\\EOF > t.sh\npytest | grep x | tail -1\nEOF",
+        "cat <<'E-O-F' > t.sh\npytest | grep x | tail -1\nE-O-F",
+        "pytest 2>&1 | grep -E passed\\|grep | tail -1",
+        'echo "a $(echo "p | grep x | t")"; pytest | tail -1',
+        "pytest 2>&1 | grep -E 'passed|failed' | head -3",  # head still stops early
+    ],
+)
+def test_with_the_filter_these_still_run_as_written(command):
+    assert with_pipefail(command, filter_grep=True) is None
+
+
+def test_a_grep_at_the_end_needs_no_filter():
+    # Its "no match" is the command's exit status with or without pipefail.
+    command = "npm test 2>&1 | grep -E 'passed|failed'"
+    assert with_pipefail(command, filter_grep=True) == "set -o pipefail; " + command
+
+
+def _bash() -> str | None:
+    if sys.platform == "win32":  # System32's bash.exe is WSL's launcher
+        git_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+        return str(git_bash) if git_bash.exists() else None
+    return shutil.which("bash")
+
+
+def _run_with_fake_pytest(command: str, printed: str, status: int) -> subprocess.CompletedProcess:
+    fake = f"pytest() {{ printf '%s\\n' '{printed}'; return {status}; }}; "
+    return subprocess.run([_bash(), "--noprofile", "--norc", "-c", fake + command], capture_output=True,
+                          timeout=60)
+
+
+@pytest.mark.skipif(_bash() is None, reason="needs bash")
+@pytest.mark.parametrize("printed, status", [
+    ("3 passed", 0),
+    ("", 0),  # the grep lets nothing through: with pipefail alone this would fail
+    ("1 failed", 1),  # as written, tail's exit 0 hides it
+    ("", 1),
+])
+def test_under_bash_the_runner_decides(printed, status):
+    command = with_pipefail("pytest 2>&1 | grep -E 'passed|failed' | tail -1", filter_grep=True)
+    assert _run_with_fake_pytest(command, printed, status).returncode == status
+
+
+@pytest.mark.skipif(_bash() is None, reason="needs bash")
+@pytest.mark.parametrize("status", [0, 1])
+def test_under_bash_a_grep_error_leaves_the_runners_status(status):
+    # A grep that refuses its pattern (or, on macOS, `-P`): as written the pipe exited 0 whatever the runner did.
+    # The fake runner prints nothing, so it cannot die of a broken pipe.
+    command = with_pipefail("pytest 2>&1 | grep -E '(' | tail -1", filter_grep=True)
+    result = subprocess.run([_bash(), "--noprofile", "--norc", "-c", f"pytest() {{ return {status}; }}; " + command],
+                            capture_output=True, timeout=60)
+    assert result.returncode == status and result.stderr.startswith(b"grep: "), result
+
+
+@pytest.mark.parametrize("mode, filtered", [
+    ("bypassPermissions", True), ("auto", True),
+    # a command that defines a function is asked about or denied here
+    ("default", False), ("acceptEdits", False), ("dontAsk", False), ("plan", False), (None, False),
+])
+def test_hook_filters_a_grep_only_where_nothing_is_asked(mode, filtered):
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+               "tool_input": {"command": "pytest | grep x | tail"}}
+    if mode:
+        payload["permission_mode"] = mode
+    result = _run_hook(json.dumps(payload).encode("utf-8"))
+    assert result.returncode == 0, result.stderr
+    if filtered:
+        command = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+        assert command == HOOK_PREFIX + "pytest | _osop_filter grep x | tail"
+    else:
+        assert result.stdout == b""
 
 
 def _run_hook(stdin: bytes) -> subprocess.CompletedProcess:
