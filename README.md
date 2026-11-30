@@ -3,7 +3,7 @@
 **What an AI agent actually did — read from its transcript, not its own report.**
 
 ```bash
-pip install git+https://github.com/Archie0125/osop.git@a627a42577d6c3221753f89c47fc2a08512c3c9a
+pip install git+https://github.com/Archie0125/osop.git@91df534209861080e574cac9ae81ae8ee523b032
 ```
 
 > Not on PyPI yet. Do not install the unrelated package of the same name from PyPI. The command above pins this commit.
