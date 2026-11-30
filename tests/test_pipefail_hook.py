@@ -141,7 +141,10 @@ def test_a_grep_in_the_middle_is_called_through_the_filter(command, rewritten):
     [
         "npm test 2>&1 | grep -m1 passed | tail -3",  # stops reading early: the runner dies of a broken pipe
         "npm test 2>&1 | grep -q passed | cat",
+        'npm test 2>&1 | grep "-m" 1 passed | tail -3',  # the shell passes "-m" as -m
         "npm test 2>&1 | rg passed | tail -3",  # only grep is filtered
+        # a `case` pattern list looks like a pipe; a word put into it would break the command
+        "pytest | tail -3\ncase $t in\n  rg | grep | ack) echo ok ;;\nesac",
         "pytest 2>&1 | grep -E 'passed|failed' | head -3",  # head still stops early
     ],
 )
@@ -162,10 +165,10 @@ def _bash() -> str | None:
     return shutil.which("bash")
 
 
-def _run_with_fake_pytest(command: str, printed: str, status: int) -> int:
+def _run_with_fake_pytest(command: str, printed: str, status: int) -> subprocess.CompletedProcess:
     fake = f"pytest() {{ printf '%s\\n' '{printed}'; return {status}; }}; "
     return subprocess.run([_bash(), "--noprofile", "--norc", "-c", fake + command], capture_output=True,
-                          timeout=60).returncode
+                          timeout=60)
 
 
 @pytest.mark.skipif(_bash() is None, reason="needs bash")
@@ -177,13 +180,14 @@ def _run_with_fake_pytest(command: str, printed: str, status: int) -> int:
 ])
 def test_under_bash_the_runner_decides(printed, status, fails):
     command = with_pipefail("pytest 2>&1 | grep -E 'passed|failed' | tail -1", filter_grep=True)
-    assert (_run_with_fake_pytest(command, printed, status) != 0) == fails
+    assert (_run_with_fake_pytest(command, printed, status).returncode != 0) == fails
 
 
 @pytest.mark.skipif(_bash() is None, reason="needs bash")
 def test_under_bash_a_grep_error_still_fails():
     command = with_pipefail("pytest 2>&1 | grep -E '(' | tail -1", filter_grep=True)
-    assert _run_with_fake_pytest(command, "3 passed", 0) != 0
+    result = _run_with_fake_pytest(command, "3 passed", 0)
+    assert result.returncode != 0 and result.stderr.startswith(b"grep: "), result  # grep ran and refused the regex
 
 
 @pytest.mark.parametrize("mode, filtered", [

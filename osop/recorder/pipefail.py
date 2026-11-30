@@ -59,13 +59,15 @@ def with_pipefail(command: str, filter_grep: bool = False) -> str | None:
                for r in _RUNNER.finditer(masked) if _checks(masked, r)):
         return None
     # The prefix governs every pipeline in the command, not only the runner's, so every one must be safe.
+    # A `case` pattern list (`rg | grep)`) splits like a pipe, and a word put into it breaks the command.
+    filter_grep = filter_grep and not re.search(r"\bcase\b", masked)
     greps = []
     for start, end in _statements(masked):
         cuts = [pipe.end() for pipe in _PIPE.finditer(masked, start, end)]
         for i, (a, b) in enumerate(zip(cuts, cuts[1:] + [end], strict=False)):
             last = i == len(cuts) - 1
             lead = a + _LEADING.match(masked[a:b]).end()
-            if filter_grep and not last and _tool(masked[lead:b]) in _GREP and not _GREP_STOPS.search(masked[lead:b]):
+            if filter_grep and not last and _tool(masked[lead:b]) in _GREP and not _stops_early(command[lead:b]):
                 greps.append(lead)
             elif _unsafe(masked[a:b], command[a:b], last=last):
                 return None
@@ -77,6 +79,11 @@ def with_pipefail(command: str, filter_grep: bool = False) -> str | None:
 
 
 _GREP = ("grep", "egrep", "fgrep")
+
+
+def _stops_early(raw_segment: str) -> bool:
+    # Quotes removed: the shell passes `"-q"` as -q. A pattern that merely looks like a flag leaves the pipe alone.
+    return bool(_GREP_STOPS.search(re.sub(r"[\"']", "", raw_segment)))
 
 
 def _tool(body: str) -> str:
