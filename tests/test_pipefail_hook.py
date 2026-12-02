@@ -108,7 +108,7 @@ def test_left_alone(command):
     ],
 )
 def test_a_pipe_into_head_anywhere_leaves_the_whole_command_alone(command):
-    # One prefix governs every pipeline in the command; a reader that stops early would fail it.
+    # One prefix governs every pipeline in the command; without the filter a reader that stops early would fail it.
     assert with_pipefail(command) is None
 
 
@@ -156,11 +156,34 @@ def test_a_grep_in_the_middle_is_called_through_the_filter(command, rewritten):
         "cat <<'E-O-F' > t.sh\npytest | grep x | tail -1\nE-O-F",
         "pytest 2>&1 | grep -E passed\\|grep | tail -1",
         'echo "a $(echo "p | grep x | t")"; pytest | tail -1',
-        "pytest 2>&1 | grep -E 'passed|failed' | head -3",  # head still stops early
+        # a head fed by anything but a runner: reading the rest of `yes` or `find /` might never end
+        "pytest | tail -3\ngit log --oneline | head -3",
+        "ls | head -3; pytest | tail -1",
+        "git log | head -3 | pytest",
+        "pytest --version | head -1; pytest | tail -1",  # a version query is no runner
     ],
 )
 def test_with_the_filter_these_still_run_as_written(command):
     assert with_pipefail(command, filter_grep=True) is None
+
+
+@pytest.mark.parametrize(
+    "command, rewritten",
+    [
+        ("pytest tests/ 2>&1 | head -50", "pytest tests/ 2>&1 | _osop_filter head -50"),
+        ("pytest | tee log | head -3", "pytest | tee log | _osop_filter head -3"),
+        ("pytest |& head -3", "pytest |& _osop_filter head -3"),
+        ("npm test 2>&1 | head -40 | tail -5", "npm test 2>&1 | _osop_filter head -40 | tail -5"),
+        ("pytest 2>&1 | grep -E 'passed|failed' | head -3",
+         "pytest 2>&1 | _osop_filter grep -E 'passed|failed' | _osop_filter head -3"),
+        ("cd app && npm run build 2>&1 | head -50; echo done",
+         "cd app && npm run build 2>&1 | _osop_filter head -50; echo done"),
+        ("pytest | tail -3\nnpm run build | head -5", "pytest | tail -3\nnpm run build | _osop_filter head -5"),
+    ],
+)
+def test_a_head_after_a_runner_is_called_through_the_filter(command, rewritten):
+    assert with_pipefail(command) is None
+    assert with_pipefail(command, filter_grep=True) == HOOK_PREFIX + rewritten
 
 
 def test_a_grep_at_the_end_needs_no_filter():
@@ -203,6 +226,21 @@ def test_under_bash_a_grep_error_leaves_the_runners_status(status):
     result = subprocess.run([_bash(), "--noprofile", "--norc", "-c", f"pytest() {{ return {status}; }}; " + command],
                             capture_output=True, timeout=60)
     assert result.returncode == status and result.stderr.startswith(b"grep: "), result
+
+
+@pytest.mark.skipif(_bash() is None, reason="needs bash")
+@pytest.mark.parametrize("status", [0, 1])
+def test_under_bash_a_runner_piped_into_head_runs_to_its_end(status):
+    # The runner prints far more than head takes and dies if it writes into a closed pipe, as pytest and node do.
+    # Under pipefail alone a passing run would fail with the broken pipe's status.
+    runner = f"pytest() {{ seq 1 200000 || return; echo finished >&2; return {status}; }}; "
+    command = with_pipefail("pytest | head -3", filter_grep=True)
+    result = subprocess.run([_bash(), "--noprofile", "--norc", "-c", runner + command], capture_output=True,
+                            timeout=60)
+    assert (result.returncode, result.stdout.split(), result.stderr) == (status, [b"1", b"2", b"3"], b"finished\n")
+    alone = subprocess.run([_bash(), "--noprofile", "--norc", "-c", runner + "set -o pipefail; pytest | head -3"],
+                           capture_output=True, timeout=60)
+    assert alone.returncode not in (0, 1) and alone.stderr == b""
 
 
 @pytest.mark.parametrize("mode, filtered", [
@@ -253,7 +291,7 @@ def test_hook_keeps_non_ascii_fields_and_prints_ascii():
     "stdin",
     [
         _payload("pytest tests/"),  # nothing to change
-        _payload("pytest | head -5"),
+        _payload("git log | head -5; pytest | tail -3"),  # a head fed by no runner
         json.dumps({"tool_name": "PowerShell", "tool_input": {"command": "pytest | Select-Object -Last 5"}}).encode(),
         json.dumps({"tool_name": "Bash", "tool_input": {}}).encode(),
         json.dumps({"tool_name": "Bash", "tool_input": {"command": 5}}).encode(),

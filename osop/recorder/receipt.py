@@ -120,11 +120,14 @@ _DOUBT = re.compile(
 _CHECKER_COUNT = re.compile(r"(?i)[1-9]\d*[ \t]+errors?")
 _CHECKER_LEAD = re.compile(r"(?:Found[ \t]+|\()$")
 _PIPEFAIL = re.compile(r"\bset\s+([-+])[a-z]*o\s+pipefail\b")
-# The pipefail hook calls a grep in the middle of a pipe through this function, so that grep's own status ("no match",
-# or an option this grep lacks) cannot fail the pipe; the runner's still does (pipefail.py). The receipt reads the
-# command without it.
+# The pipefail hook calls a grep in the middle of a pipe, or a head after a runner, through this function: their own
+# status ("no match", an option this grep lacks) cannot fail the pipe, and the input left after head stops is read
+# to the end, so the runner never writes into a closed pipe. The runner's status still fails the pipe (pipefail.py).
+# The receipt reads the command without it.
 HOOK_FILTER = "_osop_filter"
-HOOK_PREFIX = f'set -o pipefail; {HOOK_FILTER}() ( "$@" || true ); '
+HOOK_PREFIX = f'set -o pipefail; {HOOK_FILTER}() ( "$@" || true; cat >/dev/null ); '
+# The prefix of osop 91df534, which filtered greps only; transcripts from then keep it.
+_OLD_HOOK_PREFIXES = (f'set -o pipefail; {HOOK_FILTER}() ( "$@" || true ); ',)
 _ERREXIT = re.compile(r"\bset\s+(?:-[A-Za-z]*e|-o\s+errexit\b)")
 # Steps that cannot fail without saying so: `set` options, `cd` (which prints `cd:`), and variable assignments
 # without a command substitution (`D=$(mktemp -d)` fails when mktemp does).
@@ -1675,10 +1678,11 @@ def _exit_text(tc: ToolCall) -> str:
 
 def _command(tc: ToolCall) -> str:
     """The command that ran: a PreToolUse hook's replacement (the pipefail hook's `set -o pipefail; …`) if any,
-    with the hook's grep wrapper taken out again."""
+    with the hook's grep and head wrapper taken out again."""
     command = tc.hook_command or str(tc.input.get("command", ""))
-    if command.startswith(HOOK_PREFIX):
-        return "set -o pipefail; " + command[len(HOOK_PREFIX):].replace(HOOK_FILTER + " ", "")
+    for prefix in (HOOK_PREFIX, *_OLD_HOOK_PREFIXES):
+        if command.startswith(prefix):
+            return "set -o pipefail; " + command[len(prefix):].replace(HOOK_FILTER + " ", "")
     return command
 
 
