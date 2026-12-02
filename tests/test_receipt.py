@@ -10,7 +10,7 @@ from click.testing import CliRunner
 from osop.cli.main import cli
 from osop.recorder import parse_transcript
 from osop.recorder.pipefail import with_pipefail
-from osop.recorder.receipt import _SECRET, HOOK_FILTER, _tail, render_brief, render_receipt
+from osop.recorder.receipt import _SECRET, HOOK_FILTER, HOOK_PREFIX, _tail, render_brief, render_receipt
 
 MINIMAL_SESSION = Path(__file__).parent / "fixtures" / "minimal_session.jsonl"
 
@@ -1487,6 +1487,24 @@ def test_a_grep_the_hook_filtered_is_read_as_the_agent_wrote_it(tmp_path):
     failed = _section(_receipt(_hooked(tmp_path, command, "Exit code 1\n1 failed, 2 passed in 0.2s",
                                        rewrites=[rewrite], is_error=True)), "Tests")
     assert "❌" in failed and "set -o pipefail; python -m pytest" in failed and HOOK_FILTER not in failed
+    passed = _receipt(_hooked(tmp_path, command, "3 passed in 0.1s", rewrites=[rewrite]))
+    assert "✅ passed" in _section(passed, "Tests") and HOOK_FILTER not in passed
+
+
+@pytest.mark.parametrize("command, rewrite", [
+    ("python -m pytest -q 2>&1 | head -40", None),
+    # as osop 91df534 wrote it: transcripts from then keep its prefix
+    ("python -m pytest -q 2>&1 | grep -E 'passed|failed' | tail -1",
+     "set -o pipefail; _osop_filter() ( \"$@\" || true ); "
+     "python -m pytest -q 2>&1 | _osop_filter grep -E 'passed|failed' | tail -1"),
+])
+def test_a_head_or_an_older_filter_is_read_as_the_agent_wrote_it(tmp_path, command, rewrite):
+    rewrite = rewrite or with_pipefail(command, filter_grep=True)
+    assert rewrite.startswith(HOOK_PREFIX) or rewrite.startswith("set -o pipefail; _osop_filter() (")
+    failed = _section(_receipt(_hooked(tmp_path, command, "Exit code 1\n1 failed, 2 passed in 0.2s",
+                                       rewrites=[rewrite], is_error=True)), "Tests")
+    shown = "set -o pipefail; " + command.replace("|", "\\|")
+    assert "❌" in failed and shown in failed and HOOK_FILTER not in failed
     passed = _receipt(_hooked(tmp_path, command, "3 passed in 0.1s", rewrites=[rewrite]))
     assert "✅ passed" in _section(passed, "Tests") and HOOK_FILTER not in passed
 

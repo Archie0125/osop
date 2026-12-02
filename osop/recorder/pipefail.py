@@ -48,10 +48,13 @@ def with_pipefail(command: str, filter_grep: bool = False) -> str | None:
     uniq, sed, awk, …): a filter in the middle exits 1 when nothing comes through (`ruff check . | grep -E
     'error|warning' | tail`, or a `grep -v` that drops the only line), and pipefail would fail that too.
 
-    With filter_grep, a grep in the middle is called through a function defined in the prefix that turns its
-    status into 0: the runner's status decides, as the hook intends, and grep's never did. Claude Code's permission
-    check cannot read a function definition: it asks (default mode) or denies (dontAsk) such a command, so
-    the hook sets filter_grep only where nothing is asked (bypassPermissions, auto).
+    With filter_grep, a grep in the middle and a head in a runner's pipeline are called through a function defined
+    in the prefix that turns their status into 0 and then reads what is left of the input: the runner's status
+    decides, as the hook intends, grep's never did, and after head stops the runner still writes into an open
+    pipe, so it runs to its end instead of dying of a broken pipe. Only a runner's pipeline: what feeds a head
+    elsewhere (`yes`, `find /`) might never end. Claude Code's permission check cannot read a function
+    definition: it asks (default mode) or denies (dontAsk) such a command, so the hook sets filter_grep only where
+    nothing is asked (bypassPermissions, auto).
     """
     masked = _mask(command)
     if _PIPEFAIL.search(masked):
@@ -63,19 +66,22 @@ def with_pipefail(command: str, filter_grep: bool = False) -> str | None:
     # The prefix governs every pipeline in the command, not only the runner's, so every one must be safe.
     # A `case` pattern list (`rg | grep)`) splits like a pipe, and a word put into it breaks the command.
     filter_grep = filter_grep and not re.search(r"\bcase\b", masked) and not _misread(command, masked)
-    greps = []
+    filtered = []
     for start, end in _statements(masked):
         cuts = [pipe.end() for pipe in _PIPE.finditer(masked, start, end)]
         for i, (a, b) in enumerate(zip(cuts, cuts[1:] + [end], strict=False)):
             last = i == len(cuts) - 1
             lead = a + _LEADING.match(masked[a:b]).end()
-            if filter_grep and not last and _tool(masked[lead:b]) in _GREP and not _stops_early(command[lead:b]):
-                greps.append(lead)
+            tool = _tool(masked[lead:b])
+            grep = not last and tool in _GREP and not _stops_early(command[lead:b])
+            head = tool == "head" and _runner_before(masked, start, a)
+            if filter_grep and (grep or head):
+                filtered.append(lead)
             elif _unsafe(masked[a:b], command[a:b], last=last):
                 return None
-    if not greps:
+    if not filtered:
         return f"set -o pipefail; {command}"
-    for pos in reversed(greps):
+    for pos in reversed(filtered):
         command = f"{command[:pos]}{HOOK_FILTER} {command[pos:]}"
     return HOOK_PREFIX + command
 
@@ -92,6 +98,27 @@ def _misread(command: str, masked: str) -> bool:
     if "\\|" in masked:
         return True
     return any(s.startswith('"') and "$(" in s and s.count("(") > s.count(")") for s in _QUOTED.findall(command))
+
+
+def _runner_before(masked: str, start: int, pos: int) -> bool:
+    """Whether a runner earlier in the statement feeds the pipe segment at pos. Not when a bracket opens between
+    them and is still open (`pytest $(git diff | head -1)`: head reads git's output) or one closes that opened
+    before the runner (`echo $(pytest | tail -1) | head`), and the same for a backquote; a `$(…)` closed in
+    between is fine."""
+    # The match takes in the `;`, `&` or newline before the runner, which lies before the statement's start.
+    return any(start < r.end() <= pos and _checks(masked, r) and _balanced(masked[r.end():pos])
+               for r in _RUNNER.finditer(masked))
+
+
+def _balanced(text: str) -> bool:
+    if text.count("`") % 2:
+        return False
+    depth = 0
+    for char in text:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            return False
+    return depth == 0
 
 
 def _stops_early(raw_segment: str) -> bool:
