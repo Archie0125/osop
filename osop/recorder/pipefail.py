@@ -101,8 +101,21 @@ def _misread(command: str, masked: str) -> bool:
 
 
 def _runner_before(masked: str, start: int, pos: int) -> bool:
+    """Whether a runner earlier in the statement feeds the pipe segment at pos. Not when a bracket opens between
+    them and is still open (`pytest $(git diff | head -1)`: head reads git's output) or one closes that opened
+    before the runner (`echo $(pytest | tail -1) | head`); a `$(…)` closed in between is fine."""
     # The match takes in the `;`, `&` or newline before the runner, which lies before the statement's start.
-    return any(start < r.end() <= pos and _checks(masked, r) for r in _RUNNER.finditer(masked))
+    return any(start < r.end() <= pos and _checks(masked, r) and _balanced(masked[r.end():pos])
+               for r in _RUNNER.finditer(masked))
+
+
+def _balanced(text: str) -> bool:
+    depth = 0
+    for char in text:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            return False
+    return depth == 0
 
 
 def _stops_early(raw_segment: str) -> bool:

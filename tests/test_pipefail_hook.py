@@ -161,6 +161,9 @@ def test_a_grep_in_the_middle_is_called_through_the_filter(command, rewritten):
         "ls | head -3; pytest | tail -1",
         "git log | head -3 | pytest",
         "pytest --version | head -1; pytest | tail -1",  # a version query is no runner
+        "pytest $(git diff --name-only | head -n 1)",  # this head reads git's output
+        "echo $(pytest | tail -1) | head -1",  # and this one echo's
+        "echo $(pytest | tail -1) $(yes | head -1)",  # brackets that close, then open
     ],
 )
 def test_with_the_filter_these_still_run_as_written(command):
@@ -179,6 +182,8 @@ def test_with_the_filter_these_still_run_as_written(command):
         ("cd app && npm run build 2>&1 | head -50; echo done",
          "cd app && npm run build 2>&1 | _osop_filter head -50; echo done"),
         ("pytest | tail -3\nnpm run build | head -5", "pytest | tail -3\nnpm run build | _osop_filter head -5"),
+        ("pint --test $(git diff --name-only) 2>&1 | head -80",  # a `$(…)` closed before the pipe
+         "pint --test $(git diff --name-only) 2>&1 | _osop_filter head -80"),
     ],
 )
 def test_a_head_after_a_runner_is_called_through_the_filter(command, rewritten):
