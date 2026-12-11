@@ -1142,9 +1142,9 @@ def _echoed_verdict(tc: ToolCall, code: str, match: re.Match, out: str) -> str |
 
 
 # `; echo "label$?"`, `; rc=$?; echo "label$rc"`, `| tail; echo "label${PIPESTATUS[0]}"` right after the test.
-# The test's words may go on over a `\` and a new line.
+# A backslash escapes the next character: `\` + newline goes on with the test's words, `\;` is a word.
 _ECHO_AFTER = re.compile(
-    r"(?P<rest>(?:[^;&|\n]|\\\n|>&|&>|\|(?!\|))*?);[ \t]*"
+    r"(?P<rest>(?:\\[\s\S]|[^;&|\n\\]|>&|&>|\|(?!\|))*?);[ \t]*"
     r"(?:(?P<var>\w+)=(?P<src>\$\?|\$\{PIPESTATUS\[0\]\})[ \t]*;[ \t]*)?"
     r"echo[ \t]+(?P<flags>-[neE]+[ \t]+)?(?P<args>[^;&|\n]*)")
 # Where an echo's output goes when it is not the terminal: `>> "$S/test.log"`.

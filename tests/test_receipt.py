@@ -1533,6 +1533,14 @@ def test_an_echo_after_a_quoted_semicolon_or_a_continued_line_is_read(tmp_path, 
     assert "✅ passed" in _verdicts(tmp_path, command, "exit=0\n3 passed")
 
 
+def test_an_escaped_semicolon_or_backslash_is_no_separator_for_the_echo(tmp_path):
+    # `\;` is printf's word, so the echo after `true` prints true's status; `\\` ends the line, so the echo two
+    # lines down is not right after the test.
+    for command in ["printf '%s\\n' \\; python -m pytest -q; true; echo \"exit=$?\"",
+                    'python -m pytest -q foo\\\\\ntrue; echo "exit=$?"']:
+        assert "✅" not in _verdicts(tmp_path, command, "exit=0"), command
+
+
 def test_a_status_in_single_quotes_is_not_echoed(tmp_path):
     # `echo 'exit=$?'` prints `exit=$?`; the `exit=0` comes from an old log.
     row = _verdicts(tmp_path, "python -m pytest -q > log; echo 'exit=$?'; tail -1 old.log", "exit=$?\nexit=0")

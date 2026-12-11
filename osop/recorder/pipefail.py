@@ -25,7 +25,7 @@ from osop.recorder.receipt import (
 _RUNNER = re.compile(_RUN_PREFIX + rf"(?:{_TEST_RUNNER}|{_LINT_RUNNER}|{_BUILD_RUNNER})\b")
 _PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 # Where the runner's own command ends: `;`, `&&`, `||`, a lone `&`, or a newline that does not continue a pipe.
-_END = re.compile(r";|&&|\|\||(?<![&>|])&(?![&>])|\n")
+_END = re.compile(r";|&&|\|\||(?<![&>|<])&(?![&>])|\n")
 _LEADING = re.compile(r"^[\s&]*(?:\d*>&?\d*\s*)*")  # `|& tail`
 _GREP_STOPS = re.compile(r"(?:^|\s)-[A-Za-z]*[qlLm]|(?:^|\s)--(?:quiet|silent|max-count|files-with(?:out)?-match)")
 _SED_QUITS = re.compile(r"(?<![A-Za-z_-])[qQ](?![A-Za-z_])")
@@ -112,8 +112,8 @@ def with_status_echo(command: str) -> str | None:
     masked = _mask(command)
     tests = [m for m in _TEST_COMMAND.finditer(masked) if _checks(masked, m)]
     if (len(tests) != 1 or _COMPOUND.search(masked) or re.search(r"[{}]", re.sub(r"\$\{[^{}]*\}", "", masked))
-            or _misread(command, masked) or "$'" in command or re.search(r"\\[\"']", masked)
-            or any(len(re.findall(r"(?<!<)<<(?!<)", line)) > 1 for line in command.splitlines())):
+            or _misread(command, masked) or _mask_unsure(command, masked)
+            or re.search(r"--collect-only|(?<!\S)--co(?!\S)", masked)):  # collecting runs no test
         return None
     test = tests[0]
     if masked[test.start()] == "\n" and masked[:test.start()].endswith("\\"):
@@ -148,8 +148,23 @@ def _reads_status(command: str, masked: str, pos: int) -> bool:
             break
         pos = separator.end()
     return bool(re.search(r"\$\?|\$\{\?\}|PIPESTATUS|pipestatus", command[pos:end])
-                or re.fullmatch(r"\s*(?:exit|return)\s*", masked[pos:end])
+                or re.match(r"\s*(?:exit|return)(?![\w-])", masked[pos:end])
                 or re.search(r"<<-?[ \t]*\w", masked[pos:end]))  # a quoted delimiter is masked: `<<"""""`
+
+
+def _mask_unsure(command: str, masked: str) -> bool:
+    """Shapes the mask may misread, so the echo could land in a string, a heredoc body or an expansion: `$'…'`,
+    an escaped quote, `;` or `&` outside quotes, two heredocs on one line, a heredoc whose closing word is indented
+    (bash takes only an unindented one), a comment with an odd number of quotes (`# don't`, read before the
+    comment is), a separator inside `${…}`."""
+    bodies = [h.span() for h in _HEREDOC.finditer(command)]  # a heredoc body is masked before quotes are read
+    comments = [c.group(1) for c in re.finditer(r"(?m)(?:^|[ \t;&|(])#([^\n]*)", command)
+                if not any(start <= c.start() < end for start, end in bodies)]
+    return bool("$'" in command or re.search(r"\\[\"';&]", masked)
+                or any(len(re.findall(r"(?<!<)<<(?!<)", line)) > 1 for line in command.splitlines())
+                or any(h.group(0).rsplit("\n", 1)[-1][:1] in (" ", "\t") for h in _HEREDOC.finditer(command))
+                or any(text.count("'") % 2 or text.count('"') % 2 for text in comments)
+                or re.search(r"\$\{[^{}]*[;&|\n][^{}]*\}", masked))
 
 
 _GREP = ("grep", "egrep", "fgrep")
@@ -199,8 +214,12 @@ def _tool(body: str) -> str:
 
 def _statement_end(masked: str, pos: int) -> int:
     for m in _END.finditer(masked, pos):
-        if m.group(0) == "\n" and masked[pos:m.start()].rstrip(" \t").endswith(("|", "|&", "\\")):
-            continue  # `pytest |` (or `|&`) + newline + `tail`, or a `\` continuation
+        before = masked[pos:m.start()].rstrip(" \t")
+        if m.group(0) == "\n" and (before.rstrip().endswith(("|", "|&"))
+                                   or (len(before) - len(before.rstrip("\\"))) % 2):
+            # `pytest |` (or `|&`) + newline + `tail`, also over blank and comment lines; or a `\` continuation
+            # (`\\` is an escaped backslash, and the line ends there).
+            continue
         return m.start()
     return len(masked)
 

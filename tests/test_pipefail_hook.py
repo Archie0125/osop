@@ -287,10 +287,15 @@ def test_hook_filters_a_grep_only_where_nothing_is_asked(mode, filtered):
      'echo "osop: test exit=${PIPESTATUS[0]}"; tail -3 log'),
     ("pytest -q | head -3; git status", 'pytest -q | head -3; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
     ("pytest -q |&\n  tail -1; true", 'pytest -q |&\n  tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; true'),
+    ("pytest -q |\n\n  # the last line\n  tail -1; true",  # a pipe goes on over blank and comment lines
+     'pytest -q |\n\n  # the last line\n  tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; true'),
     ('"/venv/bin/pytest"; git status', '"/venv/bin/pytest"; echo "osop: test exit=$?"; git status'),
     # a quoted delimiter: the shell does not expand the body
     ("pytest -q; python - <<'EOF'\nprint(1)\nEOF",
      "pytest -q; echo \"osop: test exit=$?\"; python - <<'EOF'\nprint(1)\nEOF"),
+    # a comment in a heredoc body is the body's: its quote cannot pair with one outside
+    ("python - <<'EOF'\n# don't\nEOF\npytest -q; git status",
+     "python - <<'EOF'\n# don't\nEOF\npytest -q; echo \"osop: test exit=$?\"; git status"),
 ])
 def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoed):
     assert with_status_echo(command) == echoed
@@ -304,6 +309,7 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "pytest -q; rc=$?; git status",
     "pytest -q; exit",  # a bare exit returns the last status
     'pytest -q; exit "${?}"',
+    'pytest -q; echo "rc=${?}"',
     "pytest -q\n# keep its status\nexit $?",
     "pytest -q; cat <<EOF\nstatus $?\nEOF",
     "cat <<A <<B\nabc\nA\npytest; true\nB",  # the second heredoc's body is not masked
@@ -331,6 +337,14 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "echo it\\'s; pytest -q; git status",
     "pytest -k $'a b'; git status",
     "pytest -k a\\; git status",  # an escaped `;` is a word: one command
+    "printf '%s\\n' \\; pytest; true",  # pytest is printf's word
+    "pytest; exit >/dev/null",
+    "pytest; 0<&0 echo \"$?\"",
+    "pytest -k foo\\\\\ntrue\ntrue",  # `\\` is a backslash and the line ends: the echo would follow it
+    "cat <<'EOF'\nbefore\n  EOF\npytest; true\nEOF",  # only the unindented EOF closes it
+    "# don't\nprintf '%s' 'x\npytest; true\nz'",
+    "pytest -k ${FILTER:-a;b}; true",
+    "python -m pytest --collect-only -q; true",
     "pytest -q | grep -q passed; git status",  # grep -q closes the pipe early, so the status says nothing
     "pytest --version; git status",
     "ruff check .; git status",  # not a test
