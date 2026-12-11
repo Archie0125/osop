@@ -173,8 +173,10 @@ def _reads_status(command: str, masked: str, pos: int) -> bool:
     # + `"$?"`) goes on past the line.
     return bool(re.search(r"\$\?|\$\{#?\?|PIPESTATUS|pipestatus|\$_(?!\w)|\$\{_\}", command[pos:end])  # `${?:-0}`
                 or not _balanced(masked[pos:end])
-                # `(exit)`, `eval "exit"`, `'exit'`: quotes removed, as the shell does before running a word
-                or re.search(r"(?<![\w./-])(?:exit|return)(?![\w./-])", re.sub(r"[\"']", "", command[pos:end]))
+                # `(exit)`, `eval "exit"`, `'exit'`: run as a command, quotes removed as the shell does; a word in
+                # an argument (`grep "exit code"`, `exit=`) is not
+                or re.search(r"(?:^|[;&|(]|\b(?:eval|builtin|command))\s*(?:exit|return)(?![\w./=-])",
+                             re.sub(r"[\"']", "", command[pos:end]))
                 or re.search(r"<<-?[ \t]*\w", masked[pos:end]))  # a quoted delimiter is masked: `<<"""""`
 
 

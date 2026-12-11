@@ -294,6 +294,10 @@ def test_hook_filters_a_grep_only_where_nothing_is_asked(mode, filtered):
     ("ls | grep a; cd app && pytest -q | tail -1; git status",  # the pipe is in an earlier list
      'ls | grep a; cd app && pytest -q | tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
     ("pytest -q |&\n  tail -1; true", 'pytest -q |&\n  tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; true'),
+    # `exit` as a word in an argument reads no status
+    ('pytest -q | tail -3; grep -E "Tests:|exit=" log | tail -3',
+     'pytest -q | tail -3; echo "osop: test exit=${PIPESTATUS[0]}"; grep -E "Tests:|exit=" log | tail -3'),
+    ('pytest -q; grep "exit code" log', 'pytest -q; echo "osop: test exit=$?"; grep "exit code" log'),
     # U+3000 is part of the runner's last word to bash, so the echo goes after it
     ("pytest -q tests/test_a.py　; git status", 'pytest -q tests/test_a.py　; echo "osop: test exit=$?"; git status'),
     ("pytest -q |\n\n  # the last line\n  tail -1; true",  # a pipe goes on over blank and comment lines
