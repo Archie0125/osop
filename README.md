@@ -3,7 +3,7 @@
 **What an AI agent actually did — read from its transcript, not its own report.**
 
 ```bash
-pip install git+https://github.com/Archie0125/osop.git@c2413591f0039e803e7cd8b55fd9b55f611aaccb
+pip install git+https://github.com/Archie0125/osop.git@2f826ed0ef6a05febcbdd9fdfbf1cbd9b10d4e7c
 ```
 
 > Not on PyPI yet. Do not install the unrelated package of the same name from PyPI. The command above pins this commit.
@@ -37,6 +37,16 @@ Receipts live under `~/.osop/receipts/`, never in the repo the agent worked on.
 - **Git**: every `git commit` / `push` / `merge` and `gh pr merge`, with its result: what backs a "committed and pushed"
 - **Sub-agents**, **Commands**: who ran what; the complete command table sits in a collapsed block
 
+## Pipefail hook (optional)
+
+`hooks/osop-pipefail.py` is a PreToolUse hook. It rewrites a Bash command before it runs, so that the exit status the agent and the receipt see is the test's:
+
+- **A runner piped into a filter.** `pytest 2>&1 | tail -20` exits with tail's status. The hook puts `set -o pipefail;` in front, so a failing run fails the call. This covers test, lint and build runners.
+- **A reader that stops early.** When the runner is piped into such a reader (`head`, `grep -q`, …), pipefail would turn a passing run into a broken-pipe failure. In default mode the pipeline therefore stays as written. In bypassPermissions and auto mode, a grep in the middle of the pipe or a head after a runner is called through a function that ignores its status and reads the rest of the input.
+- **A test followed by another command.** `pytest -q; git status` exits with git's status. In bypassPermissions and auto mode the hook adds `echo "osop: test exit=$?"` right after the test, or `${PIPESTATUS[0]}` when the test is piped, and the receipt reads that line. This happens only at the top level of the command, and never where a later command reads `$?`. It is skipped when `$SHELL` is zsh, which has no PIPESTATUS.
+
+Anything the hook is unsure of runs as written. The hook is not installed for you: add it to `settings.json` under `hooks` → `PreToolUse` with matcher `Bash`, as the file's docstring shows.
+
 ## Stop hook (optional)
 
 `hooks/osop-stop.py` writes the receipt when a Claude Code turn ends and shows the one-line summary, claims first: `OSOP · claims: 1 contradicted ❌ (tests pass) · tests: last ❌ failed (3 runs, 1 failed) · … · receipt: …`. It checks the final message Claude Code hands the hook (`last_assistant_message`), so a transcript file that has not caught up yet does not matter. It is not installed for you: add it to `settings.json` under `hooks` → `Stop` with a python that has osop installed (see the file's docstring). Transcripts over 200 MB are skipped, and the summary says so (`OSOP_MAX_TRANSCRIPT_MB` changes the limit). Every Stop also appends the summary and the receipt's claim rows to `~/.osop/brief.log` (`OSOP_BRIEF_LOG` changes the path): the receipt is rewritten at each Stop, so this log is where you look back at what earlier turns claimed and how each claim was judged.
@@ -50,8 +60,7 @@ Receipts live under `~/.osop/receipts/`, never in the repo the agent worked on.
 
 ## What's next
 
-A two-week trial by the owner: does the one-line summary ever change a decision?
-Then parsers for other agents' transcripts (Codex CLI first).
+Fewer ⚠️ verdicts on real runs. No parsers for other agents' transcripts are planned.
 
 ## License
 
