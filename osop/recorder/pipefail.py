@@ -124,7 +124,8 @@ def with_status_echo(command: str) -> str | None:
     separator = _END.match(masked, end)
     if separator is None or separator.group(0) not in (";", "\n") or not masked[separator.end():].strip():
         return None
-    pos = start + len(masked[start:end].rstrip())  # before a comment, which the mask blanked
+    # Before a comment, which the mask blanked; only what bash calls blank (U+3000 is part of a word to bash).
+    pos = start + len(masked[start:end].rstrip(" \t\n"))
     if command[pos:pos + 1] in ('"', "'"):
         pos += 1  # the closing quote of a quoted runner (`"/venv/bin/pytest"`), which the mask turns into a space
     # Up to the runner's end: the match takes in a `(` right before it (`(pytest -q` + newline + `) && x`).
@@ -170,9 +171,10 @@ def _reads_status(command: str, masked: str, pos: int) -> bool:
         pos = separator.end()
     # `$_` is the last word of the command before, which the echo would become; an open bracket (`rc=(` + newline
     # + `"$?"`) goes on past the line.
-    return bool(re.search(r"\$\?|\$\{\?\}|PIPESTATUS|pipestatus|\$_(?!\w)|\$\{_\}", command[pos:end])
+    return bool(re.search(r"\$\?|\$\{#?\?|PIPESTATUS|pipestatus|\$_(?!\w)|\$\{_\}", command[pos:end])  # `${?:-0}`
                 or not _balanced(masked[pos:end])
-                or re.search(r"(?<![\w./-])(?:exit|return)(?![\w./-])", masked[pos:end])  # `(exit)`, `eval exit`
+                # `(exit)`, `eval "exit"`, `'exit'`: quotes removed, as the shell does before running a word
+                or re.search(r"(?<![\w./-])(?:exit|return)(?![\w./-])", re.sub(r"[\"']", "", command[pos:end]))
                 or re.search(r"<<-?[ \t]*\w", masked[pos:end]))  # a quoted delimiter is masked: `<<"""""`
 
 
@@ -189,7 +191,7 @@ def _mask_unsure(command: str, masked: str) -> bool:
                 or any(h.group(0).rsplit("\n", 1)[-1][:1] in (" ", "\t") or command[h.end():].split("\n", 1)[0]
                        for h in _HEREDOC.finditer(command))  # `  EOF` or `EOF example` does not close it
                 or any(text.count("'") % 2 or text.count('"') % 2 for text in comments)
-                or re.search(r"\$\{[^{}]*[;&|\n][^{}]*\}", masked))
+                or re.search(r"\$\{[^{}]*[;&|\n][^{}]*\}", command))  # raw: `"${K:-"a; b"}"` fools the mask
 
 
 _GREP = ("grep", "egrep", "fgrep")

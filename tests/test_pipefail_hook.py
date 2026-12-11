@@ -294,6 +294,8 @@ def test_hook_filters_a_grep_only_where_nothing_is_asked(mode, filtered):
     ("ls | grep a; cd app && pytest -q | tail -1; git status",  # the pipe is in an earlier list
      'ls | grep a; cd app && pytest -q | tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
     ("pytest -q |&\n  tail -1; true", 'pytest -q |&\n  tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; true'),
+    # U+3000 is part of the runner's last word to bash, so the echo goes after it
+    ("pytest -q tests/test_a.py　; git status", 'pytest -q tests/test_a.py　; echo "osop: test exit=$?"; git status'),
     ("pytest -q |\n\n  # the last line\n  tail -1; true",  # a pipe goes on over blank and comment lines
      'pytest -q |\n\n  # the last line\n  tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; true'),
     ('"/venv/bin/pytest"; git status', '"/venv/bin/pytest"; echo "osop: test exit=$?"; git status'),
@@ -348,6 +350,10 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "pytest; exit >/dev/null",
     "pytest; (exit)",
     "pytest; eval exit",
+    'pytest -q; eval "exit"',
+    "pytest -q; 'exit'",
+    "pytest -q; echo ${?:-0}",
+    'pytest -k "${K:-"a; b"}"; git status',  # the inner quotes end and start the outer string
     "pytest tests/test_smoke.py; sed -n '1,20p' \"$_\"",  # `$_` would be the echo's last word
     # a bracket around the test that closes after the next command
     "(cd app; pytest -q; git status; ls)",
