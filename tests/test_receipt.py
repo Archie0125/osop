@@ -1541,6 +1541,19 @@ def test_an_escaped_semicolon_or_backslash_is_no_separator_for_the_echo(tmp_path
         assert "✅" not in _verdicts(tmp_path, command, "exit=0"), command
 
 
+def test_a_gate_on_the_line_before_counts(tmp_path):
+    # `test -d missing &&` + newline + `cd . && pytest`: the test never ran when the directory is missing
+    command = 'test -d missing &&\ncd . && python -m pytest -q; echo "osop: test exit=$?"; true'
+    rows = _verdicts(tmp_path, command, "osop: test exit=1")
+    assert "❌" not in rows and "✅" not in rows
+
+
+def test_an_echo_sent_nowhere_is_not_read(tmp_path):
+    # the echo's line is thrown away, so an `exit=0` on screen is an old log's
+    command = 'python -m pytest -q >log; echo "exit=$?" &>/dev/null; tail -1 old.log'
+    assert "✅" not in _verdicts(tmp_path, command, "exit=0")
+
+
 def test_a_status_in_single_quotes_is_not_echoed(tmp_path):
     # `echo 'exit=$?'` prints `exit=$?`; the `exit=0` comes from an old log.
     row = _verdicts(tmp_path, "python -m pytest -q > log; echo 'exit=$?'; tail -1 old.log", "exit=$?\nexit=0")

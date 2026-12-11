@@ -1146,7 +1146,7 @@ def _echoed_verdict(tc: ToolCall, code: str, match: re.Match, out: str) -> str |
 _ECHO_AFTER = re.compile(
     r"(?P<rest>(?:\\[\s\S]|[^;&|\n\\]|>&|&>|\|(?!\|))*?);[ \t]*"
     r"(?:(?P<var>\w+)=(?P<src>\$\?|\$\{PIPESTATUS\[0\]\})[ \t]*;[ \t]*)?"
-    r"echo[ \t]+(?P<flags>-[neE]+[ \t]+)?(?P<args>[^;&|\n]*)")
+    r"echo[ \t]+(?P<flags>-[neE]+[ \t]+)?(?P<args>(?:[^;&|\n]|&>|>&)*)")  # `&>/dev/null` is the echo's
 # Where an echo's output goes when it is not the terminal: `>> "$S/test.log"`.
 _INTO_FILE = re.compile(r"""(?<![0-9&])[1&]?>>?(?!&)[ \t]*(?P<target>"[^"]*"|'[^']*'|[^\s;&|)]+)""")
 
@@ -1290,6 +1290,7 @@ def _steps_before(code: str, match: re.Match, every: bool = False) -> tuple[str,
     `every`, all steps before the test. None when nothing gates the test (`;`, a new line, or nothing)."""
     lead = re.match(r"[\s;&|(]*", match.group(0)).group(0)
     before = re.sub(r"[\s(]+$", "", re.sub(r"\\\n", " ", code[:match.start()] + lead))  # `&& \` + newline
+    before = re.sub(r"(&&|\|\|)[ \t]*\n\s*", r"\1 ", before)  # a list goes on after `&&` and a new line
     if every:
         steps = re.split(r";|\n|&&|\|\||(?<!\|)\|(?!\|)", before)
     elif before.endswith("||"):

@@ -66,6 +66,7 @@ def test_a_piped_runner_gets_pipefail(command):
         "cargo test 2>&1 | grep -E 'test result' | tail -1",  # would match on success, but that cannot be known here
         "pytest 2>&1 | python filter.py | tail -3",  # only known pass-through tools may sit in the middle
         "npm test 2>&1 | grep -q passed",
+        'npm test 2>&1 | grep "-q" passed',  # the shell passes "-q" as -q
         "npm test 2>&1 | grep -m1 passed",
         "npm test 2>&1 | grep -il passed",
         "npm test 2>&1 | rg --max-count=1 passed",
@@ -347,6 +348,16 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "pytest; exit >/dev/null",
     "pytest; (exit)",
     "pytest; eval exit",
+    "pytest tests/test_smoke.py; sed -n '1,20p' \"$_\"",  # `$_` would be the echo's last word
+    # a bracket around the test that closes after the next command
+    "(cd app; pytest -q; git status; ls)",
+    "(pytest -q\n  git status\n  ls\n)",
+    "pytest -k $(echo a; echo b; echo c); git status",
+    "pytest -q\nrc=(\n  \"$?\"\n)\nprintf '%s\\n' \"${rc[0]}\"",  # the open `(` goes on to the `$?`
+    "cat <<'EOF'\nExample\nEOF example\npytest; true\nEOF",  # only a line that is just EOF closes it
+    "pytest -q '--collect-only'; true",
+    "pytest \\ \ntrue; git status",  # `\ ` is an escaped space: the test's line ends, `true` is the next command
+    'pytest -s | grep "-q" READY; true',  # grep -q may close the pipe before the runner is done
     "pytest; 0<&0 echo \"$?\"",
     "pytest -k foo\\\\\ntrue\ntrue",  # `\\` is a backslash and the line ends: the echo would follow it
     "cat <<'EOF'\nbefore\n  EOF\npytest; true\nEOF",  # only the unindented EOF closes it
