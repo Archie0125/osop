@@ -125,7 +125,8 @@ def with_status_echo(command: str) -> str | None:
     pos = start + len(masked[start:end].rstrip())  # before a comment, which the mask blanked
     if command[pos:pos + 1] in ('"', "'"):
         pos += 1  # the closing quote of a quoted runner (`"/venv/bin/pytest"`), which the mask turns into a space
-    if (not _balanced(masked[:test.start()]) or not _balanced(masked[test.end():pos]) or "<<" in masked[start:end]
+    # Up to the runner's end: the match takes in a `(` right before it (`(pytest -q` + newline + `) && x`).
+    if (not _balanced(masked[:test.end()]) or not _balanced(masked[test.end():pos]) or "<<" in masked[start:end]
             or masked[:start].rstrip().endswith("||") or _PIPE.search(masked, start, test.end())
             or _reads_status(command, masked, separator.end()) or masked[pos - 1] == "\\"):
         return None

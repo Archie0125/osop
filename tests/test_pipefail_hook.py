@@ -321,6 +321,9 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "{ cd app; pytest -q; }",
     "(cd app; pytest -q\n)",
     "(cd app && pytest -q); git status",
+    "(pytest -q\n) && echo ok",
+    "out=$(pytest -q 2>&1; true)",
+    "pytest -k $(echo a; echo b); git status",  # the `;` is inside the test's own argument
     'pytest -k "$(echo "a;b")"; git status',  # the mask reads the inner quotes as closing the string
     "x=$(pytest -q); git status",
     "x=`pytest -q`; git status",
