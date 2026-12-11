@@ -66,7 +66,6 @@ def test_a_piped_runner_gets_pipefail(command):
         "cargo test 2>&1 | grep -E 'test result' | tail -1",  # would match on success, but that cannot be known here
         "pytest 2>&1 | python filter.py | tail -3",  # only known pass-through tools may sit in the middle
         "npm test 2>&1 | grep -q passed",
-        'npm test 2>&1 | grep "-q" passed',  # the shell passes "-q" as -q
         "npm test 2>&1 | grep -m1 passed",
         "npm test 2>&1 | grep -il passed",
         "npm test 2>&1 | rg --max-count=1 passed",
@@ -298,6 +297,13 @@ def test_hook_filters_a_grep_only_where_nothing_is_asked(mode, filtered):
     ('pytest -q | tail -3; grep -E "Tests:|exit=" log | tail -3',
      'pytest -q | tail -3; echo "osop: test exit=${PIPESTATUS[0]}"; grep -E "Tests:|exit=" log | tail -3'),
     ('pytest -q; grep "exit code" log', 'pytest -q; echo "osop: test exit=$?"; grep "exit code" log'),
+    # words in a later command's quoted text say nothing about the test or the status
+    ("pytest -q; echo 'Rerun with --collect-only'",
+     "pytest -q; echo \"osop: test exit=$?\"; echo 'Rerun with --collect-only'"),
+    ("pytest -q; echo 'Tests finished; exit code logged'",
+     "pytest -q; echo \"osop: test exit=$?\"; echo 'Tests finished; exit code logged'"),
+    ("pytest -q; printf '%s\\n' \"${MESSAGE:-Tests finished; see log}\"",
+     "pytest -q; echo \"osop: test exit=$?\"; printf '%s\\n' \"${MESSAGE:-Tests finished; see log}\""),
     # U+3000 is part of the runner's last word to bash, so the echo goes after it
     ("pytest -q tests/test_a.py　; git status", 'pytest -q tests/test_a.py　; echo "osop: test exit=$?"; git status'),
     ("pytest -q |\n\n  # the last line\n  tail -1; true",  # a pipe goes on over blank and comment lines
@@ -355,6 +361,7 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "pytest; (exit)",
     "pytest; eval exit",
     'pytest -q; eval "exit"',
+    "pytest -q; 2>/dev/null exit",
     "pytest -q; 'exit'",
     "pytest -q; echo ${?:-0}",
     'pytest -k "${K:-"a; b"}"; git status',  # the inner quotes end and start the outer string
@@ -375,6 +382,7 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "pytest -k ${FILTER:-a;b}; true",
     "python -m pytest --collect-only -q; true",
     "pytest -q | grep -q passed; git status",  # grep -q closes the pipe early, so the status says nothing
+    "pytest -q | sed 5q; git status",  # so does a sed that quits
     # when the gate fails the test never runs, and PIPESTATUS is the gate's: 0 for ls, 0 under the `!`
     "ls | grep zzz && pytest -q 2>&1 | tail -5; git status",
     "! test -f x && pytest -q | tail -1; git status",

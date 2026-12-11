@@ -1146,7 +1146,7 @@ def _echoed_verdict(tc: ToolCall, code: str, match: re.Match, out: str) -> str |
 _ECHO_AFTER = re.compile(
     r"(?P<rest>(?:\\[\s\S]|[^;&|\n\\]|>&|&>|\|(?!\|))*?);[ \t]*"
     r"(?:(?P<var>\w+)=(?P<src>\$\?|\$\{PIPESTATUS\[0\]\})[ \t]*;[ \t]*)?"
-    r"echo[ \t]+(?P<flags>-[neE]+[ \t]+)?(?P<args>(?:[^;&|\n]|&>|>&)*)")  # `&>/dev/null` is the echo's
+    r"echo[ \t]+(?P<flags>-[neE]+[ \t]+)?(?P<args>[^;&|\n]*)")
 # Where an echo's output goes when it is not the terminal: `>> "$S/test.log"`.
 _INTO_FILE = re.compile(r"""(?<![0-9&])[1&]?>>?(?!&)[ \t]*(?P<target>"[^"]*"|'[^']*'|[^\s;&|)]+)""")
 
@@ -1234,6 +1234,8 @@ def _echoed_status(tc: ToolCall, code: str, match: re.Match, out: str) -> tuple[
         return None
     if "n" in (echo.group("flags") or ""):
         return None  # `echo -n`: the next output joins the line
+    if re.match(r"[ \t]*&>", after[echo.end("args"):]):
+        return None  # `echo "exit=$?" &>/dev/null`: the line goes elsewhere, often nowhere
     var = echo.group("var")
     args = after[echo.start("args"):echo.end("args")]
     ref = re.search(rf"\$(?:\{{{var}\}}|{var}\b)" if var else re.escape(source), args)

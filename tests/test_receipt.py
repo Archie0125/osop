@@ -1552,6 +1552,9 @@ def test_an_echo_sent_nowhere_is_not_read(tmp_path):
     # the echo's line is thrown away, so an `exit=0` on screen is an old log's
     command = 'python -m pytest -q >log; echo "exit=$?" &>/dev/null; tail -1 old.log'
     assert "✅" not in _verdicts(tmp_path, command, "exit=0")
+    # a redirect before the words is no part of the label
+    command = "python -m pytest -q >/dev/null 2>&1; echo &>/dev/null exit=$?; printf '%s\\n' '&>/dev/null exit=0'"
+    assert "✅" not in _verdicts(tmp_path, command, "&>/dev/null exit=0")
 
 
 def test_a_status_in_single_quotes_is_not_echoed(tmp_path):

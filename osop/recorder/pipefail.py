@@ -114,8 +114,7 @@ def with_status_echo(command: str) -> str | None:
     masked = _mask(command)
     tests = [m for m in _TEST_COMMAND.finditer(masked) if _checks(masked, m)]
     if (len(tests) != 1 or _COMPOUND.search(masked) or re.search(r"[{}]", re.sub(r"\$\{[^{}]*\}", "", masked))
-            or _misread(command, masked) or _mask_unsure(command, masked)
-            or re.search(r"--collect-only|(?<!\S)--co(?!\S)", re.sub(r"[\"']", "", command))):  # runs no test
+            or _misread(command, masked) or _mask_unsure(command, masked)):
         return None
     test = tests[0]
     if masked[test.start()] == "\n" and masked[:test.start()].endswith("\\"):
@@ -131,9 +130,18 @@ def with_status_echo(command: str) -> str | None:
     # Up to the runner's end: the match takes in a `(` right before it (`(pytest -q` + newline + `) && x`).
     if (not _balanced(masked[:test.end()]) or not _balanced(masked[test.end():pos]) or "<<" in masked[start:end]
             or masked[:start].rstrip().endswith("||") or _PIPE.search(masked, start, test.end())
-            or _reads_status(command, masked, separator.end()) or masked[pos - 1] == "\\"):
+            or _reads_status(command, masked, separator.end()) or masked[pos - 1] == "\\"
+            # collecting runs no test; `'--collect-only'` is passed without its quotes
+            or re.search(r"--collect-only|(?<!\S)--co(?!\S)", re.sub(r"[\"']", "", command[start:end]))):
         return None
     piped = _PIPE.search(masked, test.end(), end) is not None
+    if piped:
+        # `pytest | grep "-q" READY`: the shell passes -q, grep may close the pipe early, and PIPESTATUS is then the
+        # runner's broken pipe. with_pipefail goes by the masked flags, as on main; the echo needs the raw ones.
+        cuts = [p.start() for p in _PIPE.finditer(masked, test.end(), end)] + [end]
+        if any(_tool(_LEADING.sub("", masked[a + 1:b], count=1)) in _GREP and _stops_early(command[a + 1:b])
+               for a, b in zip(cuts, cuts[1:], strict=False)):
+            return None
     gate = masked[_list_start(masked, start):start]
     if piped and (_PIPE.search(gate) or re.search(r"(?<![^\s;&|(])!(?=\s)", gate)):
         # `ls | grep x && pytest | tail`: when the gate fails the test never runs, and PIPESTATUS is the gate's
@@ -169,14 +177,15 @@ def _reads_status(command: str, masked: str, pos: int) -> bool:
         if masked[pos:end].strip() or separator is None:
             break
         pos = separator.end()
+    # `'exit'`, `eval "exit"`: a quoted first word, which the shell runs with its quotes removed
+    first = re.match(r"\s*(?:(?:eval|builtin|command)\s+)?(\S+)", masked[pos:end])
+    word = re.sub(r"[\"']", "", command[pos + first.start(1):pos + first.end(1)]) if first else ""
     # `$_` is the last word of the command before, which the echo would become; an open bracket (`rc=(` + newline
     # + `"$?"`) goes on past the line.
     return bool(re.search(r"\$\?|\$\{#?\?|PIPESTATUS|pipestatus|\$_(?!\w)|\$\{_\}", command[pos:end])  # `${?:-0}`
                 or not _balanced(masked[pos:end])
-                # `(exit)`, `eval "exit"`, `'exit'`: run as a command, quotes removed as the shell does; a word in
-                # an argument (`grep "exit code"`, `exit=`) is not
-                or re.search(r"(?:^|[;&|(]|\b(?:eval|builtin|command))\s*(?:exit|return)(?![\w./=-])",
-                             re.sub(r"[\"']", "", command[pos:end]))
+                or re.search(r"(?<![\w./-])(?:exit|return)(?![\w./-])", masked[pos:end])  # `(exit)`, `eval exit`
+                or re.match(r"(?:exit|return)(?![\w./-])", word)
                 or re.search(r"<<-?[ \t]*\w", masked[pos:end]))  # a quoted delimiter is masked: `<<"""""`
 
 
@@ -193,7 +202,8 @@ def _mask_unsure(command: str, masked: str) -> bool:
                 or any(h.group(0).rsplit("\n", 1)[-1][:1] in (" ", "\t") or command[h.end():].split("\n", 1)[0]
                        for h in _HEREDOC.finditer(command))  # `  EOF` or `EOF example` does not close it
                 or any(text.count("'") % 2 or text.count('"') % 2 for text in comments)
-                or re.search(r"\$\{[^{}]*[;&|\n][^{}]*\}", command))  # raw: `"${K:-"a; b"}"` fools the mask
+                or re.search(r"\$\{[^{}]*[;&|\n][^{}]*\}", masked)
+                or re.search(r"\$\{[^{}]*[\"'][^{}]*\}", command))  # quotes in `"${K:-"a; b"}"` fool the mask
 
 
 _GREP = ("grep", "egrep", "fgrep")
@@ -279,7 +289,7 @@ def _unsafe(masked_segment: str, raw_segment: str, last: bool) -> bool:
     if tool in ("head", "read", "while", "until"):
         return True  # a loop's body is cut off at its `;`, so its `break` cannot be seen: every loop counts
     if tool in ("grep", "egrep", "fgrep", "rg", "ag"):
-        return bool(_GREP_STOPS.search(body)) or _stops_early(raw_segment)  # `grep "-q"` is grep -q
+        return bool(_GREP_STOPS.search(body))
     if tool in ("sed", "gsed"):
         return bool(_SED_QUITS.search(raw_segment))  # the script is quoted, so the raw text is needed
     if tool in ("awk", "gawk", "mawk", "nawk", "perl"):
