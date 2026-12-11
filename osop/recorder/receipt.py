@@ -1237,8 +1237,8 @@ def _echoed_status(tc: ToolCall, code: str, match: re.Match, out: str) -> tuple[
     var = echo.group("var")
     args = after[echo.start("args"):echo.end("args")]
     ref = re.search(rf"\$(?:\{{{var}\}}|{var}\b)" if var else re.escape(source), args)
-    if not ref:
-        return None  # the echo prints something else
+    if not ref or any(q.group(0).startswith("'") and q.start() < ref.start() < q.end() for q in _QUOTED.finditer(args)):
+        return None  # the echo prints something else; `echo 'exit=$?'` prints `$?` itself
     # An echo into a log (`echo "exit=$?" >> log; tail -3 log`) reaches the output only when that log is read
     # later in the call.
     into = _INTO_FILE.search(args[ref.end():])

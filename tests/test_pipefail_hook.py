@@ -286,6 +286,11 @@ def test_hook_filters_a_grep_only_where_nothing_is_asked(mode, filtered):
      "pytest -k 'a;b' 2>&1 | sed 's/\\x1b\\[[0-9;]*m//g' > log; "
      'echo "osop: test exit=${PIPESTATUS[0]}"; tail -3 log'),
     ("pytest -q | head -3; git status", 'pytest -q | head -3; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
+    ("pytest -q |&\n  tail -1; true", 'pytest -q |&\n  tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; true'),
+    ('"/venv/bin/pytest"; git status', '"/venv/bin/pytest"; echo "osop: test exit=$?"; git status'),
+    # a quoted delimiter: the shell does not expand the body
+    ("pytest -q; python - <<'EOF'\nprint(1)\nEOF",
+     "pytest -q; echo \"osop: test exit=$?\"; python - <<'EOF'\nprint(1)\nEOF"),
 ])
 def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoed):
     assert with_status_echo(command) == echoed
@@ -297,6 +302,12 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "pytest -q\n# done\n",
     'pytest -q; echo "exit=$?"',  # the agent echoes it, and the next command's `$?` must stay the test's
     "pytest -q; rc=$?; git status",
+    "pytest -q; exit",  # a bare exit returns the last status
+    'pytest -q; exit "${?}"',
+    "pytest -q\n# keep its status\nexit $?",
+    "pytest -q; cat <<EOF\nstatus $?\nEOF",
+    "cat <<A <<B\nabc\nA\npytest; true\nB",  # the second heredoc's body is not masked
+    "printf '%s\\n' \\\npytest; true",  # pytest is printf's word
     "pytest -q 2>&1 | tail -3; echo ${PIPESTATUS[0]}",
     "pytest -q && git commit -m x",
     "pytest -q || true; git status",
@@ -327,7 +338,8 @@ def test_these_get_no_echo(command):
 
 @pytest.mark.skipif(_bash() is None, reason="needs bash")
 @pytest.mark.parametrize("status", [0, 1])
-@pytest.mark.parametrize("command", ["pytest -q; true", "pytest -q 2>&1 | tail -1; true", "pytest -q | head -1\nfalse"])
+@pytest.mark.parametrize("command", ["pytest -q; true", "pytest -q 2>&1 | tail -1; true", "pytest -q | head -1\nfalse",
+                                     "pytest -q |&\n  tail -1; true"])
 def test_under_bash_the_echo_prints_the_tests_status_and_the_call_exits_as_written(command, status):
     runner = f"pytest() {{ seq 1 200000 || return; return {status}; }}; "
     echoed = with_status_echo(command)

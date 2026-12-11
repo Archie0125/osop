@@ -1533,6 +1533,12 @@ def test_an_echo_after_a_quoted_semicolon_or_a_continued_line_is_read(tmp_path, 
     assert "✅ passed" in _verdicts(tmp_path, command, "exit=0\n3 passed")
 
 
+def test_a_status_in_single_quotes_is_not_echoed(tmp_path):
+    # `echo 'exit=$?'` prints `exit=$?`; the `exit=0` comes from an old log.
+    row = _verdicts(tmp_path, "python -m pytest -q > log; echo 'exit=$?'; tail -1 old.log", "exit=$?\nexit=0")
+    assert "✅" not in row
+
+
 def test_a_failing_run_under_pipefail_that_ends_in_grep_is_a_failure(tmp_path):
     # pytest exits 1 and pipefail reports it; Claude Code reads exit 1 of a grep as "No matches found", not an error.
     tests = _section(_receipt(_hooked(tmp_path, 'python -m pytest -q 2>&1 | grep -E "passed|failed"',

@@ -112,18 +112,22 @@ def with_status_echo(command: str) -> str | None:
     masked = _mask(command)
     tests = [m for m in _TEST_COMMAND.finditer(masked) if _checks(masked, m)]
     if (len(tests) != 1 or _COMPOUND.search(masked) or re.search(r"[{}]", re.sub(r"\$\{[^{}]*\}", "", masked))
-            or _misread(command, masked) or "$'" in command or re.search(r"\\[\"']", masked)):
+            or _misread(command, masked) or "$'" in command or re.search(r"\\[\"']", masked)
+            or any(len(re.findall(r"(?<!<)<<(?!<)", line)) > 1 for line in command.splitlines())):
         return None
     test = tests[0]
+    if masked[test.start()] == "\n" and masked[:test.start()].endswith("\\"):
+        return None  # the runner's name is a word of the command the line continues: `printf '%s\n' \` + `pytest`
     start, end = next((s, e) for s, e in _statements(masked) if s < test.end() <= e)
     separator = _END.match(masked, end)
     if separator is None or separator.group(0) not in (";", "\n") or not masked[separator.end():].strip():
         return None
     pos = start + len(masked[start:end].rstrip())  # before a comment, which the mask blanked
-    following = command[pos:_statement_end(masked, separator.end())]
+    if command[pos:pos + 1] in ('"', "'"):
+        pos += 1  # the closing quote of a quoted runner (`"/venv/bin/pytest"`), which the mask turns into a space
     if (not _balanced(masked[:test.start()]) or not _balanced(masked[test.end():pos]) or "<<" in masked[start:end]
             or masked[:start].rstrip().endswith("||") or _PIPE.search(masked, start, test.end())
-            or re.search(r"\$\?|PIPESTATUS|pipestatus", following) or masked[pos - 1] == "\\"):
+            or _reads_status(command, masked, separator.end()) or masked[pos - 1] == "\\"):
         return None
     piped = _PIPE.search(masked, test.end(), end) is not None
     status = "${PIPESTATUS[0]}" if piped else "$?"
@@ -131,6 +135,20 @@ def with_status_echo(command: str) -> str | None:
     if piped and with_pipefail(echoed, filter_grep=True) is None:
         return None
     return echoed
+
+
+def _reads_status(command: str, masked: str, pos: int) -> bool:
+    """Whether the first command after pos that is not a blank line or a comment reads the last status: `$?`,
+    `${?}`, PIPESTATUS, a bare `exit` or `return`, or a heredoc whose body the shell expands (`$?` in it)."""
+    while True:
+        end = _statement_end(masked, pos)
+        separator = _END.match(masked, end)
+        if masked[pos:end].strip() or separator is None:
+            break
+        pos = separator.end()
+    return bool(re.search(r"\$\?|\$\{\?\}|PIPESTATUS|pipestatus", command[pos:end])
+                or re.fullmatch(r"\s*(?:exit|return)\s*", masked[pos:end])
+                or re.search(r"<<-?[ \t]*\w", masked[pos:end]))  # a quoted delimiter is masked: `<<"""""`
 
 
 _GREP = ("grep", "egrep", "fgrep")
@@ -180,8 +198,8 @@ def _tool(body: str) -> str:
 
 def _statement_end(masked: str, pos: int) -> int:
     for m in _END.finditer(masked, pos):
-        if m.group(0) == "\n" and masked[pos:m.start()].rstrip(" \t").endswith(("|", "\\")):
-            continue  # `pytest |` + newline + `tail`, or a `\` continuation
+        if m.group(0) == "\n" and masked[pos:m.start()].rstrip(" \t").endswith(("|", "|&", "\\")):
+            continue  # `pytest |` (or `|&`) + newline + `tail`, or a `\` continuation
         return m.start()
     return len(masked)
 
