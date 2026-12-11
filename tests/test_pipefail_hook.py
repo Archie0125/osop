@@ -345,6 +345,8 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "pytest -k a\\; git status",  # an escaped `;` is a word: one command
     "printf '%s\\n' \\; pytest; true",  # pytest is printf's word
     "pytest; exit >/dev/null",
+    "pytest; (exit)",
+    "pytest; eval exit",
     "pytest; 0<&0 echo \"$?\"",
     "pytest -k foo\\\\\ntrue\ntrue",  # `\\` is a backslash and the line ends: the echo would follow it
     "cat <<'EOF'\nbefore\n  EOF\npytest; true\nEOF",  # only the unindented EOF closes it

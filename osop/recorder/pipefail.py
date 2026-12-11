@@ -169,7 +169,7 @@ def _reads_status(command: str, masked: str, pos: int) -> bool:
             break
         pos = separator.end()
     return bool(re.search(r"\$\?|\$\{\?\}|PIPESTATUS|pipestatus", command[pos:end])
-                or re.match(r"\s*(?:exit|return)(?![\w-])", masked[pos:end])
+                or re.search(r"(?<![\w./-])(?:exit|return)(?![\w./-])", masked[pos:end])  # `(exit)`, `eval exit`
                 or re.search(r"<<-?[ \t]*\w", masked[pos:end]))  # a quoted delimiter is masked: `<<"""""`
 
 
