@@ -5,6 +5,7 @@ The package does not install it: wiring it into settings.json is the owner's dec
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from osop.recorder.pipefail import with_pipefail
+from osop.recorder.pipefail import STATUS_LABEL, with_pipefail, with_status_echo
 from osop.recorder.receipt import HOOK_PREFIX
 
 HOOK = Path(__file__).parent.parent / "hooks" / "osop-pipefail.py"
@@ -269,8 +270,144 @@ def test_hook_filters_a_grep_only_where_nothing_is_asked(mode, filtered):
         assert result.stdout == b""
 
 
-def _run_hook(stdin: bytes) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(HOOK)], input=stdin, capture_output=True, timeout=60)
+
+@pytest.mark.parametrize("command, echoed", [
+    ("pytest -q; git status", 'pytest -q; echo "osop: test exit=$?"; git status'),
+    ("cd app && npm test\ngit diff --stat", 'cd app && npm test; echo "osop: test exit=$?"\ngit diff --stat'),
+    ("pytest -q > log 2>&1  # the suite\ntail -3 log",
+     'pytest -q > log 2>&1; echo "osop: test exit=$?"  # the suite\ntail -3 log'),
+    ("pytest -q \\\n  tests/a.py; git status", 'pytest -q \\\n  tests/a.py; echo "osop: test exit=$?"; git status'),
+    ('pytest -q; git status; echo "last=$?"',  # `$?` read two commands later is git's either way
+     'pytest -q; echo "osop: test exit=$?"; git status; echo "last=$?"'),
+    # piped on: the runner's own status, in a pipeline the hook makes safe
+    ("pytest -q 2>&1 | tail -3; git status",
+     'pytest -q 2>&1 | tail -3; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
+    ("pytest -k 'a;b' 2>&1 | sed 's/\\x1b\\[[0-9;]*m//g' > log; tail -3 log",
+     "pytest -k 'a;b' 2>&1 | sed 's/\\x1b\\[[0-9;]*m//g' > log; "
+     'echo "osop: test exit=${PIPESTATUS[0]}"; tail -3 log'),
+    ("pytest -q | head -3; git status", 'pytest -q | head -3; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
+    ("cd app && pytest -q | tail -1; git status",
+     'cd app && pytest -q | tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
+    # unpiped, `$?` is the list's: a failed gate prints its own non-zero status
+    ("ls | grep zzz && pytest -q; git status", 'ls | grep zzz && pytest -q; echo "osop: test exit=$?"; git status'),
+    ("ls | grep a; cd app && pytest -q | tail -1; git status",  # the pipe is in an earlier list
+     'ls | grep a; cd app && pytest -q | tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
+    ("pytest -q |&\n  tail -1; true", 'pytest -q |&\n  tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; true'),
+    ("pytest -q |\n\n  # the last line\n  tail -1; true",  # a pipe goes on over blank and comment lines
+     'pytest -q |\n\n  # the last line\n  tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; true'),
+    ('"/venv/bin/pytest"; git status', '"/venv/bin/pytest"; echo "osop: test exit=$?"; git status'),
+    # a quoted delimiter: the shell does not expand the body
+    ("pytest -q; python - <<'EOF'\nprint(1)\nEOF",
+     "pytest -q; echo \"osop: test exit=$?\"; python - <<'EOF'\nprint(1)\nEOF"),
+    # a comment in a heredoc body is the body's: its quote cannot pair with one outside
+    ("python - <<'EOF'\n# don't\nEOF\npytest -q; git status",
+     "python - <<'EOF'\n# don't\nEOF\npytest -q; echo \"osop: test exit=$?\"; git status"),
+])
+def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoed):
+    assert with_status_echo(command) == echoed
+
+
+@pytest.mark.parametrize("command", [
+    "pytest -q",  # its status is the call's
+    "git status; pytest -q",
+    "pytest -q\n# done\n",
+    'pytest -q; echo "exit=$?"',  # the agent echoes it, and the next command's `$?` must stay the test's
+    "pytest -q; rc=$?; git status",
+    "pytest -q; exit",  # a bare exit returns the last status
+    'pytest -q; exit "${?}"',
+    'pytest -q; echo "rc=${?}"',
+    "pytest -q\n# keep its status\nexit $?",
+    "pytest -q; cat <<EOF\nstatus $?\nEOF",
+    "cat <<A <<B\nabc\nA\npytest; true\nB",  # the second heredoc's body is not masked
+    "printf '%s\\n' \\\npytest; true",  # pytest is printf's word
+    "pytest -q 2>&1 | tail -3; echo ${PIPESTATUS[0]}",
+    "pytest -q && git commit -m x",
+    "pytest -q || true; git status",
+    "pytest -q & git status",
+    "false || pytest -q; git status",  # the test may not have run
+    "cat list | pytest -q; git status",
+    "pytest -k a; pytest -k b; git status",  # each would need its own echo
+    "for d in a b; do cd $d; pytest -q; done; git status",
+    # the echo would end the if, the group or the subshell, whose status would then be 0
+    "if [ -d app ]; then cd app; pytest -q; fi",
+    "{ cd app; pytest -q; }",
+    "(cd app; pytest -q\n)",
+    "(cd app && pytest -q); git status",
+    "(pytest -q\n) && echo ok",
+    "out=$(pytest -q 2>&1; true)",
+    "pytest -k $(echo a; echo b); git status",  # the `;` is inside the test's own argument
+    'pytest -k "$(echo "a;b")"; git status',  # the mask reads the inner quotes as closing the string
+    "x=$(pytest -q); git status",
+    "x=`pytest -q`; git status",
+    "pytest -q - <<'EOF'\nx\nEOF\ngit status",
+    "echo it\\'s; pytest -q; git status",
+    "pytest -k $'a b'; git status",
+    "pytest -k a\\; git status",  # an escaped `;` is a word: one command
+    "printf '%s\\n' \\; pytest; true",  # pytest is printf's word
+    "pytest; exit >/dev/null",
+    "pytest; (exit)",
+    "pytest; eval exit",
+    "pytest; 0<&0 echo \"$?\"",
+    "pytest -k foo\\\\\ntrue\ntrue",  # `\\` is a backslash and the line ends: the echo would follow it
+    "cat <<'EOF'\nbefore\n  EOF\npytest; true\nEOF",  # only the unindented EOF closes it
+    "# don't\nprintf '%s' 'x\npytest; true\nz'",
+    "pytest -k ${FILTER:-a;b}; true",
+    "python -m pytest --collect-only -q; true",
+    "pytest -q | grep -q passed; git status",  # grep -q closes the pipe early, so the status says nothing
+    # when the gate fails the test never runs, and PIPESTATUS is the gate's: 0 for ls, 0 under the `!`
+    "ls | grep zzz && pytest -q 2>&1 | tail -5; git status",
+    "! test -f x && pytest -q | tail -1; git status",
+    "ls | grep zzz &&\n  pytest -q | tail -1; git status",
+    "pytest --version; git status",
+    "ruff check .; git status",  # not a test
+])
+def test_these_get_no_echo(command):
+    assert with_status_echo(command) is None
+
+
+@pytest.mark.skipif(_bash() is None, reason="needs bash")
+@pytest.mark.parametrize("status", [0, 1])
+@pytest.mark.parametrize("command", ["pytest -q; true", "pytest -q 2>&1 | tail -1; true", "pytest -q | head -1\nfalse",
+                                     "pytest -q |&\n  tail -1; true"])
+def test_under_bash_the_echo_prints_the_tests_status_and_the_call_exits_as_written(command, status):
+    runner = f"pytest() {{ seq 1 200000 || return; return {status}; }}; "
+    echoed = with_status_echo(command)
+    rewritten = with_pipefail(echoed, filter_grep=True) or echoed
+
+    def run(text):
+        return subprocess.run([_bash(), "--noprofile", "--norc", "-c", runner + text], capture_output=True, timeout=60)
+    as_written, result = run(command), run(rewritten)
+    assert result.returncode == as_written.returncode
+    assert f"{STATUS_LABEL}{status}" in result.stdout.decode().splitlines()
+
+
+@pytest.mark.parametrize("mode, shell, echoed", [
+    ("auto", "/usr/bin/bash", True), ("bypassPermissions", "", True),
+    ("default", "/usr/bin/bash", False), ("dontAsk", "/usr/bin/bash", False),
+    ("auto", "/bin/zsh", False),  # zsh has no PIPESTATUS
+])
+def test_hook_echoes_a_hidden_status_only_where_nothing_is_asked_and_not_in_zsh(mode, shell, echoed):
+    payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": mode,
+                          "tool_input": {"command": "pytest -q; git status"}}).encode("utf-8")
+    result = _run_hook(payload, env={**os.environ, "SHELL": shell})
+    assert result.returncode == 0, result.stderr
+    if echoed:
+        command = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+        assert command == 'pytest -q; echo "osop: test exit=$?"; git status'
+    else:
+        assert result.stdout == b""
+
+
+def test_hook_echoes_and_adds_pipefail_in_one_rewrite():
+    result = _run_hook(_payload("pytest -q 2>&1 | grep -E 'passed|failed'; git status"),
+                       env={**os.environ, "SHELL": "/usr/bin/bash"})
+    command = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+    assert command == ("set -o pipefail; pytest -q 2>&1 | grep -E 'passed|failed'; "
+                       'echo "osop: test exit=${PIPESTATUS[0]}"; git status')
+
+
+def _run_hook(stdin: bytes, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(HOOK)], input=stdin, capture_output=True, timeout=60, env=env)
 
 
 def _payload(command: str, **fields) -> bytes:

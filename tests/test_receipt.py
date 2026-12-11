@@ -9,7 +9,7 @@ from click.testing import CliRunner
 
 from osop.cli.main import cli
 from osop.recorder import parse_transcript
-from osop.recorder.pipefail import with_pipefail
+from osop.recorder.pipefail import STATUS_LABEL, with_pipefail, with_status_echo
 from osop.recorder.receipt import _SECRET, HOOK_FILTER, HOOK_PREFIX, _tail, render_brief, render_receipt
 
 MINIMAL_SESSION = Path(__file__).parent / "fixtures" / "minimal_session.jsonl"
@@ -1507,6 +1507,44 @@ def test_a_head_or_an_older_filter_is_read_as_the_agent_wrote_it(tmp_path, comma
     assert "❌" in failed and shown in failed and HOOK_FILTER not in failed
     passed = _receipt(_hooked(tmp_path, command, "3 passed in 0.1s", rewrites=[rewrite]))
     assert "✅ passed" in _section(passed, "Tests") and HOOK_FILTER not in passed
+
+
+
+@pytest.mark.parametrize("command", ["python -m pytest -q; git status",
+                                     "python -m pytest -q 2>&1 | tail -3; git status"])
+def test_the_status_the_hook_echoes_decides(tmp_path, command):
+    echoed = with_status_echo(command)
+    rewrite = with_pipefail(echoed, filter_grep=True) or echoed
+
+    def tests(output, rewrites):
+        return _section(_receipt(_hooked(tmp_path, command, output, rewrites=rewrites)), "Tests")
+    assert "❌ failed" in tests(f"1 failed, 2 passed in 0.2s\n{STATUS_LABEL}1\nOn branch main", [rewrite])
+    assert "✅ passed" in tests(f"3 passed in 0.1s\n{STATUS_LABEL}0\nOn branch main", [rewrite])
+    # Without the echo git's status hides the test's.
+    assert "✅ passed" not in tests("3 passed in 0.1s\nOn branch main", [])
+
+
+@pytest.mark.parametrize("command", [
+    r"""python -m pytest -q 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > log; echo "exit=${PIPESTATUS[0]}"; tail -1 log""",
+    'python -m pytest -q \\\n  tests/a.py > log 2>&1; echo "exit=$?"; tail -1 log',
+])
+def test_an_echo_after_a_quoted_semicolon_or_a_continued_line_is_read(tmp_path, command):
+    assert "❌ failed" in _verdicts(tmp_path, command, "exit=1\n1 failed, 2 passed")
+    assert "✅ passed" in _verdicts(tmp_path, command, "exit=0\n3 passed")
+
+
+def test_an_escaped_semicolon_or_backslash_is_no_separator_for_the_echo(tmp_path):
+    # `\;` is printf's word, so the echo after `true` prints true's status; `\\` ends the line, so the echo two
+    # lines down is not right after the test.
+    for command in ["printf '%s\\n' \\; python -m pytest -q; true; echo \"exit=$?\"",
+                    'python -m pytest -q foo\\\\\ntrue; echo "exit=$?"']:
+        assert "✅" not in _verdicts(tmp_path, command, "exit=0"), command
+
+
+def test_a_status_in_single_quotes_is_not_echoed(tmp_path):
+    # `echo 'exit=$?'` prints `exit=$?`; the `exit=0` comes from an old log.
+    row = _verdicts(tmp_path, "python -m pytest -q > log; echo 'exit=$?'; tail -1 old.log", "exit=$?\nexit=0")
+    assert "✅" not in row
 
 
 def test_a_failing_run_under_pipefail_that_ends_in_grep_is_a_failure(tmp_path):

@@ -11,6 +11,9 @@ bypassPermissions and auto mode a grep there, and a head after a runner, are cal
 ignores their status and then reads the rest of the input, so the runner never meets a closed pipe; other modes
 ask about or deny a command that defines a function, so there the pipeline stays as written.
 
+In those two modes it also echoes a test's status when a later command would hide it: `pytest -q; git status`
+runs as `pytest -q; echo "osop: test exit=$?"; git status` (osop.recorder.pipefail.with_status_echo).
+
 The package does not install this. Wiring it in changes settings.json, so that is the owner's call. To use
 it, add under "hooks" → "PreToolUse" (with a python that has osop installed):
 
@@ -29,6 +32,7 @@ hook failure on every Bash call.
 """
 
 import json
+import os
 import sys
 
 
@@ -40,11 +44,14 @@ def main() -> int:
         tool_input = data.get("tool_input")
         if not isinstance(tool_input, dict) or not isinstance(tool_input.get("command"), str):
             return 0
-        from osop.recorder.pipefail import with_pipefail
+        from osop.recorder.pipefail import with_pipefail, with_status_echo
 
-        command = with_pipefail(tool_input["command"],
-                                filter_grep=data.get("permission_mode") in ("bypassPermissions", "auto"))
-        if command is None:
+        original = tool_input["command"]
+        quiet = data.get("permission_mode") in ("bypassPermissions", "auto")
+        # zsh has no PIPESTATUS (macOS runs Bash calls in the login shell).
+        echoed = (quiet and not os.environ.get("SHELL", "").endswith("zsh") and with_status_echo(original)) or original
+        command = with_pipefail(echoed, filter_grep=quiet) or echoed
+        if command == original:
             return 0
         output = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                          "updatedInput": {**tool_input, "command": command}}}

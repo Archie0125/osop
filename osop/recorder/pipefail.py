@@ -14,6 +14,7 @@ from osop.recorder.receipt import (
     _PIPEFAIL,
     _QUOTED,
     _RUN_PREFIX,
+    _TEST_COMMAND,
     _TEST_RUNNER,
     HOOK_FILTER,
     HOOK_PREFIX,
@@ -24,7 +25,7 @@ from osop.recorder.receipt import (
 _RUNNER = re.compile(_RUN_PREFIX + rf"(?:{_TEST_RUNNER}|{_LINT_RUNNER}|{_BUILD_RUNNER})\b")
 _PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 # Where the runner's own command ends: `;`, `&&`, `||`, a lone `&`, or a newline that does not continue a pipe.
-_END = re.compile(r";|&&|\|\||(?<![&>|])&(?![&>])|\n")
+_END = re.compile(r";|&&|\|\||(?<![&>|<])&(?![&>])|\n")
 _LEADING = re.compile(r"^[\s&]*(?:\d*>&?\d*\s*)*")  # `|& tail`
 _GREP_STOPS = re.compile(r"(?:^|\s)-[A-Za-z]*[qlLm]|(?:^|\s)--(?:quiet|silent|max-count|files-with(?:out)?-match)")
 _SED_QUITS = re.compile(r"(?<![A-Za-z_-])[qQ](?![A-Za-z_])")
@@ -86,6 +87,107 @@ def with_pipefail(command: str, filter_grep: bool = False) -> str | None:
     return HOOK_PREFIX + command
 
 
+
+# Printed after a test whose status a later command hides: the agent sees it, and the receipt reads it.
+STATUS_LABEL = "osop: test exit="
+_COMPOUND = re.compile(r"(?<![\w./-])(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function)"
+                       r"(?![\w./-])")
+
+
+def with_status_echo(command: str) -> str | None:
+    """The command with `; echo "osop: test exit=$?"` right after its test, or None when it should run as written.
+
+    `pytest -q; git status` exits with git's status: neither the agent nor the receipt learns the test's. The echo
+    goes in when a `;` or a new line ends the test's statement and another command follows. Only for one test in the
+    call, at the top level: no if, loop, case, function, brace group, open bracket or backquote anywhere around it,
+    not behind `||`, not fed by a pipe, no heredoc in its statement, and the next command does not read `$?` or
+    PIPESTATUS, which the echo would change. A test piped on is echoed through `${PIPESTATUS[0]}`, and only when
+    with_pipefail makes that pipeline safe: a runner that head cuts off dies of a broken pipe, and that status says
+    nothing about the tests; nor when a step gating the test is a pipe or a `!` (`ls | grep x && pytest | tail`),
+    since when the gate fails PIPESTATUS is the gate's and can be 0. Shapes the mask may misread (an escaped quote,
+    `$'…'`, a quote in a comment) and `--collect-only`, which runs no test, are left alone.
+
+    After `cp a b && pytest` the status is the chain's: when cp fails the test never runs, and the line shows cp's
+    status below cp's own error. The receipt counts such a status as the test's only when the output shows a test
+    failure.
+    """
+    masked = _mask(command)
+    tests = [m for m in _TEST_COMMAND.finditer(masked) if _checks(masked, m)]
+    if (len(tests) != 1 or _COMPOUND.search(masked) or re.search(r"[{}]", re.sub(r"\$\{[^{}]*\}", "", masked))
+            or _misread(command, masked) or _mask_unsure(command, masked)
+            or re.search(r"--collect-only|(?<!\S)--co(?!\S)", masked)):  # collecting runs no test
+        return None
+    test = tests[0]
+    if masked[test.start()] == "\n" and masked[:test.start()].endswith("\\"):
+        return None  # the runner's name is a word of the command the line continues: `printf '%s\n' \` + `pytest`
+    start, end = next((s, e) for s, e in _statements(masked) if s < test.end() <= e)
+    separator = _END.match(masked, end)
+    if separator is None or separator.group(0) not in (";", "\n") or not masked[separator.end():].strip():
+        return None
+    pos = start + len(masked[start:end].rstrip())  # before a comment, which the mask blanked
+    if command[pos:pos + 1] in ('"', "'"):
+        pos += 1  # the closing quote of a quoted runner (`"/venv/bin/pytest"`), which the mask turns into a space
+    # Up to the runner's end: the match takes in a `(` right before it (`(pytest -q` + newline + `) && x`).
+    if (not _balanced(masked[:test.end()]) or not _balanced(masked[test.end():pos]) or "<<" in masked[start:end]
+            or masked[:start].rstrip().endswith("||") or _PIPE.search(masked, start, test.end())
+            or _reads_status(command, masked, separator.end()) or masked[pos - 1] == "\\"):
+        return None
+    piped = _PIPE.search(masked, test.end(), end) is not None
+    gate = masked[_list_start(masked, start):start]
+    if piped and (_PIPE.search(gate) or re.search(r"(?<![^\s;&|(])!(?=\s)", gate)):
+        # `ls | grep x && pytest | tail`: when the gate fails the test never runs, and PIPESTATUS is the gate's
+        # (0 for ls). The gate's own status after `$?` never reads as a pass; a pipe's or a `!`'s first stage can.
+        return None
+    status = "${PIPESTATUS[0]}" if piped else "$?"
+    echoed = f'{command[:pos]}; echo "{STATUS_LABEL}{status}"{command[pos:]}'
+    if piped and with_pipefail(echoed, filter_grep=True) is None:
+        return None
+    return echoed
+
+
+def _list_start(masked: str, start: int) -> int:
+    """Where the `&&`/`||` list holding the statement at start begins: after the last `;`, `&` or new line before
+    it, a new line right after `&&` or `||` aside."""
+    begin = 0
+    for _, end in _statements(masked):
+        separator = _END.match(masked, end)
+        if end >= start or separator is None:
+            break
+        if separator.group(0) in (";", "&") or (separator.group(0) == "\n"
+                                                and not masked[:end].rstrip().endswith(("&&", "||"))):
+            begin = separator.end()
+    return begin
+
+
+def _reads_status(command: str, masked: str, pos: int) -> bool:
+    """Whether the first command after pos that is not a blank line or a comment reads the last status: `$?`,
+    `${?}`, PIPESTATUS, a bare `exit` or `return`, or a heredoc whose body the shell expands (`$?` in it)."""
+    while True:
+        end = _statement_end(masked, pos)
+        separator = _END.match(masked, end)
+        if masked[pos:end].strip() or separator is None:
+            break
+        pos = separator.end()
+    return bool(re.search(r"\$\?|\$\{\?\}|PIPESTATUS|pipestatus", command[pos:end])
+                or re.search(r"(?<![\w./-])(?:exit|return)(?![\w./-])", masked[pos:end])  # `(exit)`, `eval exit`
+                or re.search(r"<<-?[ \t]*\w", masked[pos:end]))  # a quoted delimiter is masked: `<<"""""`
+
+
+def _mask_unsure(command: str, masked: str) -> bool:
+    """Shapes the mask may misread, so the echo could land in a string, a heredoc body or an expansion: `$'…'`,
+    an escaped quote, `;` or `&` outside quotes, two heredocs on one line, a heredoc whose closing word is indented
+    (bash takes only an unindented one), a comment with an odd number of quotes (`# don't`, read before the
+    comment is), a separator inside `${…}`."""
+    bodies = [h.span() for h in _HEREDOC.finditer(command)]  # a heredoc body is masked before quotes are read
+    comments = [c.group(1) for c in re.finditer(r"(?m)(?:^|[ \t;&|(])#([^\n]*)", command)
+                if not any(start <= c.start() < end for start, end in bodies)]
+    return bool("$'" in command or re.search(r"\\[\"';&]", masked)
+                or any(len(re.findall(r"(?<!<)<<(?!<)", line)) > 1 for line in command.splitlines())
+                or any(h.group(0).rsplit("\n", 1)[-1][:1] in (" ", "\t") for h in _HEREDOC.finditer(command))
+                or any(text.count("'") % 2 or text.count('"') % 2 for text in comments)
+                or re.search(r"\$\{[^{}]*[;&|\n][^{}]*\}", masked))
+
+
 _GREP = ("grep", "egrep", "fgrep")
 
 
@@ -133,8 +235,12 @@ def _tool(body: str) -> str:
 
 def _statement_end(masked: str, pos: int) -> int:
     for m in _END.finditer(masked, pos):
-        if m.group(0) == "\n" and masked[pos:m.start()].rstrip(" \t").endswith(("|", "\\")):
-            continue  # `pytest |` + newline + `tail`, or a `\` continuation
+        before = masked[pos:m.start()].rstrip(" \t")
+        if m.group(0) == "\n" and (before.rstrip().endswith(("|", "|&"))
+                                   or (len(before) - len(before.rstrip("\\"))) % 2):
+            # `pytest |` (or `|&`) + newline + `tail`, also over blank and comment lines; or a `\` continuation
+            # (`\\` is an escaped backslash, and the line ends there).
+            continue
         return m.start()
     return len(masked)
 
