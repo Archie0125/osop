@@ -137,9 +137,9 @@ def with_status_echo(command: str) -> str | None:
     piped = _PIPE.search(masked, test.end(), end) is not None
     if piped:
         # `pytest | grep "-q" READY`: the shell passes -q, grep may close the pipe early, and PIPESTATUS is then the
-        # runner's broken pipe. with_pipefail goes by the masked flags, as on main; the echo needs the raw ones.
+        # runner's broken pipe. with_pipefail goes by the masked flags, as on main; the echo needs the quoted ones.
         cuts = [p.start() for p in _PIPE.finditer(masked, test.end(), end)] + [end]
-        if any(_tool(_LEADING.sub("", masked[a + 1:b], count=1)) in _GREP and _stops_early(command[a + 1:b])
+        if any(_tool(_LEADING.sub("", masked[a + 1:b], count=1)) in _GREP and _QUOTED_STOP.search(command[a + 1:b])
                for a, b in zip(cuts, cuts[1:], strict=False)):
             return None
     gate = masked[_list_start(masked, start):start]
@@ -197,7 +197,9 @@ def _mask_unsure(command: str, masked: str) -> bool:
     bodies = [h.span() for h in _HEREDOC.finditer(command)]  # a heredoc body is masked before quotes are read
     comments = [c.group(1) for c in re.finditer(r"(?m)(?:^|[ \t;&|(])#([^\n]*)", command)
                 if not any(start <= c.start() < end for start, end in bodies)]
-    return bool("$'" in command or re.search(r"\\[\"';&]", masked)
+    # A carriage return: Git Bash drops it before a new line and Linux bash keeps it, so `\` + CRLF may or may not
+    # go on to the next line.
+    return bool("$'" in command or "\r" in command or re.search(r"\\[\"';&]", masked)
                 or any(len(re.findall(r"(?<!<)<<(?!<)", line)) > 1 for line in command.splitlines())
                 or any(h.group(0).rsplit("\n", 1)[-1][:1] in (" ", "\t") or command[h.end():].split("\n", 1)[0]
                        for h in _HEREDOC.finditer(command))  # `  EOF` or `EOF example` does not close it
@@ -207,6 +209,10 @@ def _mask_unsure(command: str, masked: str) -> bool:
 
 
 _GREP = ("grep", "egrep", "fgrep")
+# A whole quoted word that is a flag making grep stop early: `"-q"`, `'-m1'`, `"--quiet"`; not a pattern such as
+# `"passed| -failed"`.
+_QUOTED_STOP = re.compile(r"""(?<!\S)(["'])(?:-[A-Za-z]*[qlLm]\w*|--(?:quiet|silent|max-count|files-with)\S*)\1"""
+                          r"(?!\S)")
 
 
 def _misread(command: str, masked: str) -> bool:

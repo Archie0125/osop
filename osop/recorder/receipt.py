@@ -1234,8 +1234,11 @@ def _echoed_status(tc: ToolCall, code: str, match: re.Match, out: str) -> tuple[
         return None
     if "n" in (echo.group("flags") or ""):
         return None  # `echo -n`: the next output joins the line
-    if re.match(r"[ \t]*&>", after[echo.end("args"):]):
-        return None  # `echo "exit=$?" &>/dev/null`: the line goes elsewhere, often nowhere
+    # The arguments stop at an `&`: `echo "exit=$?" &>/dev/null` and `echo "exit=$?" >& out.txt` send the line
+    # elsewhere, often nowhere (`>&2` still shows it).
+    rest = after[echo.end("args"):]
+    if re.match(r"[ \t]*&>", rest) or (echo.group("args").endswith(">") and re.match(r"&[ \t]*(?![\d-])", rest)):
+        return None
     var = echo.group("var")
     args = after[echo.start("args"):echo.end("args")]
     ref = re.search(rf"\$(?:\{{{var}\}}|{var}\b)" if var else re.escape(source), args)

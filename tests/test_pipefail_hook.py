@@ -298,6 +298,9 @@ def test_hook_filters_a_grep_only_where_nothing_is_asked(mode, filtered):
      'pytest -q | tail -3; echo "osop: test exit=${PIPESTATUS[0]}"; grep -E "Tests:|exit=" log | tail -3'),
     ('pytest -q; grep "exit code" log', 'pytest -q; echo "osop: test exit=$?"; grep "exit code" log'),
     # words in a later command's quoted text say nothing about the test or the status
+    ("pytest -q 2>&1 | grep -E \"passed| -failed\"; git status",  # a pattern, not a flag
+     'pytest -q 2>&1 | grep -E "passed| -failed"; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
+    ("pytest -q; grep -E \"FAILED|exit\" log", 'pytest -q; echo "osop: test exit=$?"; grep -E "FAILED|exit" log'),
     ("pytest -q; echo 'Rerun with --collect-only'",
      "pytest -q; echo \"osop: test exit=$?\"; echo 'Rerun with --collect-only'"),
     ("pytest -q; echo 'Tests finished; exit code logged'",
@@ -362,6 +365,9 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "pytest; eval exit",
     'pytest -q; eval "exit"',
     "pytest -q; 2>/dev/null exit",
+    "pytest -q; time exit",
+    "pytest -q; FOO=1 exit",
+    "pytest -q \\\r\n  tests/test_smoke.py; ls",  # `\` + CRLF goes on in Git Bash, not in Linux bash
     "pytest -q; 'exit'",
     "pytest -q; echo ${?:-0}",
     'pytest -k "${K:-"a; b"}"; git status',  # the inner quotes end and start the outer string
