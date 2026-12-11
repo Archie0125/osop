@@ -14,6 +14,7 @@ from osop.recorder.receipt import (
     _PIPEFAIL,
     _QUOTED,
     _RUN_PREFIX,
+    _TEST_COMMAND,
     _TEST_RUNNER,
     HOOK_FILTER,
     HOOK_PREFIX,
@@ -84,6 +85,52 @@ def with_pipefail(command: str, filter_grep: bool = False) -> str | None:
     for pos in reversed(filtered):
         command = f"{command[:pos]}{HOOK_FILTER} {command[pos:]}"
     return HOOK_PREFIX + command
+
+
+
+# Printed after a test whose status a later command hides: the agent sees it, and the receipt reads it.
+STATUS_LABEL = "osop: test exit="
+_COMPOUND = re.compile(r"(?<![\w./-])(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function)"
+                       r"(?![\w./-])")
+
+
+def with_status_echo(command: str) -> str | None:
+    """The command with `; echo "osop: test exit=$?"` right after its test, or None when it should run as written.
+
+    `pytest -q; git status` exits with git's status: neither the agent nor the receipt learns the test's. The echo
+    goes in when a `;` or a new line ends the test's statement and another command follows. Only for one test in the
+    call, at the top level: no if, loop, case, function, brace group, open bracket or backquote anywhere around it,
+    not behind `||`, not fed by a pipe, no heredoc in its statement, and the next command does not read `$?` or
+    PIPESTATUS, which the echo would change. A test piped on is echoed through `${PIPESTATUS[0]}`, and only when
+    with_pipefail makes that pipeline safe: a runner that head cuts off dies of a broken pipe, and that status says
+    nothing about the tests. Shapes the mask may misread (an escaped quote, `$'…'`) are left alone.
+
+    After `cp a b && pytest` the status is the chain's: when cp fails the test never runs, and the line shows cp's
+    status below cp's own error. The receipt counts such a status as the test's only when the output shows a test
+    failure.
+    """
+    masked = _mask(command)
+    tests = [m for m in _TEST_COMMAND.finditer(masked) if _checks(masked, m)]
+    if (len(tests) != 1 or _COMPOUND.search(masked) or re.search(r"[{}]", re.sub(r"\$\{[^{}]*\}", "", masked))
+            or _misread(command, masked) or "$'" in command or re.search(r"\\[\"']", masked)):
+        return None
+    test = tests[0]
+    start, end = next((s, e) for s, e in _statements(masked) if s < test.end() <= e)
+    separator = _END.match(masked, end)
+    if separator is None or separator.group(0) not in (";", "\n") or not masked[separator.end():].strip():
+        return None
+    pos = start + len(masked[start:end].rstrip())  # before a comment, which the mask blanked
+    following = command[pos:_statement_end(masked, separator.end())]
+    if (not _balanced(masked[:test.start()]) or not _balanced(masked[test.end():pos]) or "<<" in masked[start:end]
+            or masked[:start].rstrip().endswith("||") or _PIPE.search(masked, start, test.end())
+            or re.search(r"\$\?|PIPESTATUS|pipestatus", following) or masked[pos - 1] == "\\"):
+        return None
+    piped = _PIPE.search(masked, test.end(), end) is not None
+    status = "${PIPESTATUS[0]}" if piped else "$?"
+    echoed = f'{command[:pos]}; echo "{STATUS_LABEL}{status}"{command[pos:]}'
+    if piped and with_pipefail(echoed, filter_grep=True) is None:
+        return None
+    return echoed
 
 
 _GREP = ("grep", "egrep", "fgrep")

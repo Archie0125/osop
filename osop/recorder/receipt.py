@@ -1142,8 +1142,9 @@ def _echoed_verdict(tc: ToolCall, code: str, match: re.Match, out: str) -> str |
 
 
 # `; echo "label$?"`, `; rc=$?; echo "label$rc"`, `| tail; echo "label${PIPESTATUS[0]}"` right after the test.
+# The test's words may go on over a `\` and a new line.
 _ECHO_AFTER = re.compile(
-    r"(?P<rest>(?:[^;&|\n]|>&|&>|\|(?!\|))*?);[ \t]*"
+    r"(?P<rest>(?:[^;&|\n]|\\\n|>&|&>|\|(?!\|))*?);[ \t]*"
     r"(?:(?P<var>\w+)=(?P<src>\$\?|\$\{PIPESTATUS\[0\]\})[ \t]*;[ \t]*)?"
     r"echo[ \t]+(?P<flags>-[neE]+[ \t]+)?(?P<args>[^;&|\n]*)")
 # Where an echo's output goes when it is not the terminal: `>> "$S/test.log"`.
@@ -1217,7 +1218,9 @@ def _echoed_status(tc: ToolCall, code: str, match: re.Match, out: str) -> tuple[
     if len(re.findall(r"(?<![\w-])do(?![\w-])", masked_before)) > len(re.findall(r"(?<![\w-])done(?![\w-])",
                                                                                    masked_before)):
         return None  # in a loop the test runs several times, and one echo line is one of them
-    echo = _ECHO_AFTER.match(after)
+    # Matched where quoted strings are blanked, so a `;` or `|` inside them (`sed 's/\x1b\[[0-9;]*m//g'`) splits
+    # nothing; the echo's arguments are then read as written, at the same places.
+    echo = _ECHO_AFTER.match(_mask(raw)[runner.end():])
     if not echo:
         return None
     piped = "|" in echo.group("rest")
@@ -1225,19 +1228,20 @@ def _echoed_status(tc: ToolCall, code: str, match: re.Match, out: str) -> tuple[
     source = echo.group("src") or ("${PIPESTATUS[0]}" if piped else "$?")
     if (source == "$?") == piped or (piped and not opens):
         return None  # `pytest | tail; echo $?` echoes tail's status
-    if piped and ")" in _mask(raw)[runner.end():runner.end() + echo.end("rest")]:
+    if piped and ")" in echo.group("rest"):
         # `(pytest | tail) > log; echo ${PIPESTATUS[0]}`: the group's status, which is tail's, or under pipefail
         # the last failing stage's (`grep -q` finding nothing).
         return None
     if "n" in (echo.group("flags") or ""):
         return None  # `echo -n`: the next output joins the line
     var = echo.group("var")
-    ref = re.search(rf"\$(?:\{{{var}\}}|{var}\b)" if var else re.escape(source), echo.group("args"))
+    args = after[echo.start("args"):echo.end("args")]
+    ref = re.search(rf"\$(?:\{{{var}\}}|{var}\b)" if var else re.escape(source), args)
     if not ref:
         return None  # the echo prints something else
     # An echo into a log (`echo "exit=$?" >> log; tail -3 log`) reaches the output only when that log is read
     # later in the call.
-    into = _INTO_FILE.search(echo.group("args")[ref.end():])
+    into = _INTO_FILE.search(args[ref.end():])
     if into and not _read_later(into.group("target"), after[echo.end():]):
         return None
     emptied = rf"(?<![>0-9&])[1&]?>(?!>)[ \t]*{re.escape(into.group('target'))}" if into else ""
@@ -1245,7 +1249,6 @@ def _echoed_status(tc: ToolCall, code: str, match: re.Match, out: str) -> tuple[
         return None  # `echo "rc=$?" >> log` into a log not emptied in this call: an older run's line may be shown
     def text(part: str) -> str:
         return part.replace('"', "").replace("'", "")
-    args = echo.group("args")
     label = re.sub(r"^(?:\\[ntr])+", "", text(args[:ref.start()])).strip()
     # What the echo prints after the status: the rest of its arguments, to a redirect or a group's `)`.
     suffix = _echo_words(args, ref.end())
