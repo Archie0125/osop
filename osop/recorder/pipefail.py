@@ -103,7 +103,9 @@ def with_status_echo(command: str) -> str | None:
     not behind `||`, not fed by a pipe, no heredoc in its statement, and the next command does not read `$?` or
     PIPESTATUS, which the echo would change. A test piped on is echoed through `${PIPESTATUS[0]}`, and only when
     with_pipefail makes that pipeline safe: a runner that head cuts off dies of a broken pipe, and that status says
-    nothing about the tests. Shapes the mask may misread (an escaped quote, `$'…'`) are left alone.
+    nothing about the tests; nor when a step gating the test is a pipe or a `!` (`ls | grep x && pytest | tail`),
+    since when the gate fails PIPESTATUS is the gate's and can be 0. Shapes the mask may misread (an escaped quote,
+    `$'…'`, a quote in a comment) and `--collect-only`, which runs no test, are left alone.
 
     After `cp a b && pytest` the status is the chain's: when cp fails the test never runs, and the line shows cp's
     status below cp's own error. The receipt counts such a status as the test's only when the output shows a test
@@ -131,11 +133,30 @@ def with_status_echo(command: str) -> str | None:
             or _reads_status(command, masked, separator.end()) or masked[pos - 1] == "\\"):
         return None
     piped = _PIPE.search(masked, test.end(), end) is not None
+    gate = masked[_list_start(masked, start):start]
+    if piped and (_PIPE.search(gate) or re.search(r"(?<![^\s;&|(])!(?=\s)", gate)):
+        # `ls | grep x && pytest | tail`: when the gate fails the test never runs, and PIPESTATUS is the gate's
+        # (0 for ls). The gate's own status after `$?` never reads as a pass; a pipe's or a `!`'s first stage can.
+        return None
     status = "${PIPESTATUS[0]}" if piped else "$?"
     echoed = f'{command[:pos]}; echo "{STATUS_LABEL}{status}"{command[pos:]}'
     if piped and with_pipefail(echoed, filter_grep=True) is None:
         return None
     return echoed
+
+
+def _list_start(masked: str, start: int) -> int:
+    """Where the `&&`/`||` list holding the statement at start begins: after the last `;`, `&` or new line before
+    it, a new line right after `&&` or `||` aside."""
+    begin = 0
+    for _, end in _statements(masked):
+        separator = _END.match(masked, end)
+        if end >= start or separator is None:
+            break
+        if separator.group(0) in (";", "&") or (separator.group(0) == "\n"
+                                                and not masked[:end].rstrip().endswith(("&&", "||"))):
+            begin = separator.end()
+    return begin
 
 
 def _reads_status(command: str, masked: str, pos: int) -> bool:

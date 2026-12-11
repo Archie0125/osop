@@ -286,6 +286,12 @@ def test_hook_filters_a_grep_only_where_nothing_is_asked(mode, filtered):
      "pytest -k 'a;b' 2>&1 | sed 's/\\x1b\\[[0-9;]*m//g' > log; "
      'echo "osop: test exit=${PIPESTATUS[0]}"; tail -3 log'),
     ("pytest -q | head -3; git status", 'pytest -q | head -3; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
+    ("cd app && pytest -q | tail -1; git status",
+     'cd app && pytest -q | tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
+    # unpiped, `$?` is the list's: a failed gate prints its own non-zero status
+    ("ls | grep zzz && pytest -q; git status", 'ls | grep zzz && pytest -q; echo "osop: test exit=$?"; git status'),
+    ("ls | grep a; cd app && pytest -q | tail -1; git status",  # the pipe is in an earlier list
+     'ls | grep a; cd app && pytest -q | tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; git status'),
     ("pytest -q |&\n  tail -1; true", 'pytest -q |&\n  tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; true'),
     ("pytest -q |\n\n  # the last line\n  tail -1; true",  # a pipe goes on over blank and comment lines
      'pytest -q |\n\n  # the last line\n  tail -1; echo "osop: test exit=${PIPESTATUS[0]}"; true'),
@@ -346,6 +352,10 @@ def test_a_test_that_a_later_command_hides_gets_its_status_echoed(command, echoe
     "pytest -k ${FILTER:-a;b}; true",
     "python -m pytest --collect-only -q; true",
     "pytest -q | grep -q passed; git status",  # grep -q closes the pipe early, so the status says nothing
+    # when the gate fails the test never runs, and PIPESTATUS is the gate's: 0 for ls, 0 under the `!`
+    "ls | grep zzz && pytest -q 2>&1 | tail -5; git status",
+    "! test -f x && pytest -q | tail -1; git status",
+    "ls | grep zzz &&\n  pytest -q | tail -1; git status",
     "pytest --version; git status",
     "ruff check .; git status",  # not a test
 ])
