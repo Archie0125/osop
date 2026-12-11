@@ -51,6 +51,35 @@ def test_subagent_without_meta_is_still_recorded(tmp_path):
     assert "git push" in commands
 
 
+def test_a_workflow_runs_agents_are_recorded_under_the_turn_that_started_it(tmp_path):
+    session = _jsonl(tmp_path / "s.jsonl", [
+        {"type": "user", "timestamp": "2026-12-09T10:00:00Z", "message": {"role": "user", "content": "run it"}},
+        {"type": "assistant", "timestamp": "2026-12-09T10:00:01Z", "message": {"content": [
+            {"type": "tool_use", "id": "w1", "name": "Workflow", "input": {"script": "..."}}]}},
+        {"type": "user", "timestamp": "2026-12-09T10:00:02Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "w1", "content": "Workflow launched.\nRun ID: wf_1a2b3c4d-5e6"}]}},
+        {"type": "user", "timestamp": "2026-12-09T10:30:00Z", "message": {"role": "user", "content": "next thing"}},
+    ])
+    run = tmp_path / "s" / "subagents" / "workflows" / "wf_1a2b3c4d-5e6"
+    run.mkdir(parents=True)
+    (run / "agent-w.meta.json").write_text(json.dumps({"agentType": "workflow-subagent", "description": "build"}),
+                                           encoding="utf-8")
+    _jsonl(run / "agent-w.jsonl", [
+        {"type": "user", "timestamp": "2026-12-09T10:01:00Z", "message": {"role": "user", "content": "build it"}},
+        {"type": "assistant", "timestamp": "2026-12-09T10:01:01Z", "message": {"content": [
+            {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "python -m pytest -q"}}]}},
+        {"type": "user", "timestamp": "2026-12-09T10:01:09Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "b1", "content": "3 passed in 0.1s"}]}},
+    ])
+
+    parsed = parse_transcript(session)
+    (launcher,) = [n for n in parsed["nodes"] if any(tc.tool == "Workflow" for tc in n.tool_calls)]
+    assert [tc.input.get("command") for n in _walk(launcher.children) for tc in n.tool_calls] == [
+        "python -m pytest -q"]
+    assert not parsed["nodes"][-1].children
+    assert "3 passed" in render_receipt(parsed, source=session)
+
+
 @pytest.mark.parametrize("orphan, child", [("a", "b"), ("z", "b")])
 def test_linked_child_of_an_unlinked_subagent_is_counted_once(tmp_path, orphan, child):
     session = _jsonl(tmp_path / "s.jsonl", [
