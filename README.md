@@ -44,13 +44,13 @@ Receipts live under `~/.osop/receipts/`, never in the repo the agent worked on.
 - **A runner piped into a filter.** `pytest 2>&1 | tail -20` exits with tail's status. The hook puts `set -o pipefail;` in front, so the pipeline fails when the runner fails. This covers test, lint and build runners.
 - **A reader that stops early, or a grep in the middle.** A reader that can stop early (`head`, `grep -q`, …) could kill the runner with a broken pipe under pipefail. A grep in the middle exits 1 when nothing matches. Both kinds of pipeline stay as written. In bypassPermissions and auto mode there is one exception: a head after a runner, or a mid-pipe grep that reads all its input, is called through a function that ignores its own status and reads the rest of the input, so pipefail can still be added.
 - **A test followed by another command.** `pytest -q; git status` exits with git's status. In bypassPermissions and auto mode the hook adds `echo "osop: test exit=$?"` right after the test, or `${PIPESTATUS[0]}` when the test is piped, and the receipt reads that line.
-  - After `cd app && pytest`, the line holds the status of the whole `&&` list. The receipt counts a failing status as the test's in two cases. When the only steps before the test are `cd`, `set` or a variable assignment, it counts it unless the output shows a `cd:` error. Behind any other step, it counts it only when the output shows a test failure.
+  - After `cd app && pytest`, the line holds the status of the whole `&&` list. When the only steps before the test are simple ones (`cd app`, `set -e`, `X=1`) and the output shows no `cd:` error, the receipt counts a failing status as the test's. Otherwise it counts it only when the output shows a test failure.
   - The echo is added only for a single test at the top level of the command, and not where the next command reads `$?`.
   - It is skipped when `$SHELL` is zsh, which has no PIPESTATUS.
 
 When the hook cannot tell that one of these changes is safe, it leaves that change out. The hook is not installed for you, and the pinned install does not include `hooks/`. To set it up:
 1. Take `hooks/osop-pipefail.py` from the repo.
-2. Run it with a python that has osop installed; without one, the hook does nothing.
+2. Run it with a python that can import osop; with one that cannot, the hook does nothing.
 3. Add it to `settings.json` under `hooks` → `PreToolUse` with matcher `Bash`, as the file's docstring shows.
 
 ## Stop hook (optional)
