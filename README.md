@@ -41,11 +41,18 @@ Receipts live under `~/.osop/receipts/`, never in the repo the agent worked on.
 
 `hooks/osop-pipefail.py` is a PreToolUse hook. It rewrites a Bash command before it runs, so that the exit status the agent and the receipt see is the test's:
 
-- **A runner piped into a filter.** `pytest 2>&1 | tail -20` exits with tail's status. The hook puts `set -o pipefail;` in front, so a failing run fails the call. This covers test, lint and build runners.
-- **A reader that stops early.** When the runner is piped into such a reader (`head`, `grep -q`, …), pipefail would turn a passing run into a broken-pipe failure. In default mode the pipeline therefore stays as written. In bypassPermissions and auto mode, a grep in the middle of the pipe or a head after a runner is called through a function that ignores its status and reads the rest of the input.
-- **A test followed by another command.** `pytest -q; git status` exits with git's status. In bypassPermissions and auto mode the hook adds `echo "osop: test exit=$?"` right after the test, or `${PIPESTATUS[0]}` when the test is piped, and the receipt reads that line. This happens only at the top level of the command, and never where a later command reads `$?`. It is skipped when `$SHELL` is zsh, which has no PIPESTATUS.
+- **A runner piped into a filter.** `pytest 2>&1 | tail -20` exits with tail's status. The hook puts `set -o pipefail;` in front, so the pipeline fails when the runner fails. This covers test, lint and build runners.
+- **A reader that stops early, or a grep in the middle.** A reader that can stop early (`head`, `grep -q`, …) could kill the runner with a broken pipe under pipefail. A grep in the middle exits 1 when nothing matches. Both kinds of pipeline stay as written. In bypassPermissions and auto mode there is one exception: a head after a runner, or a mid-pipe grep that reads all its input, is called through a function that ignores its own status and reads the rest of the input, so pipefail can still be added.
+- **A test followed by another command.** `pytest -q; git status` exits with git's status. In bypassPermissions and auto mode the hook adds `echo "osop: test exit=$?"` right after the test, or `${PIPESTATUS[0]}` when the test is piped, and the receipt reads that line.
+  - After `cd app && pytest`, the line holds the status of the whole `&&` list. When the only steps before the test are simple ones (`cd app`, `set -e`, `X=1`) and `cd:` appears nowhere in the output, the receipt counts a failing status as the test's. Otherwise it counts it only when the output shows a test failure.
+  - A script that counts as a test only because it sits in a `test/` or `tests/` folder (`node tests/smoke.js`) is judged by the line only when the call's output also shows a test result.
+  - The echo is added only for a single test at the top level of the command, and not where the next command reads `$?`.
+  - It is skipped when `$SHELL` is zsh, which has no PIPESTATUS.
 
-Anything the hook is unsure of runs as written. The hook is not installed for you: add it to `settings.json` under `hooks` → `PreToolUse` with matcher `Bash`, as the file's docstring shows.
+The hook reads the command as text, by rules and lists of known runners and readers; it does not parse it as bash does. Where its rules cannot tell that a change is safe, it leaves that change out, but an unusual command can still be misread. For example, a pipe that ends in a reader not on its list of readers that stop early (`pytest | true`, `pytest | (head -5)`) still gets pipefail, and a passing run can then exit 141. The hook is not installed for you, and the pinned install does not include `hooks/`. To set it up:
+1. Take `hooks/osop-pipefail.py` from the repo.
+2. Run it with a python that can import osop; with one that cannot, the hook does nothing.
+3. Add it to `settings.json` under `hooks` → `PreToolUse` with matcher `Bash`, as the file's docstring shows.
 
 ## Stop hook (optional)
 
