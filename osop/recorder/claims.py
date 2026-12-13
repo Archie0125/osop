@@ -94,9 +94,12 @@ _SHA = r"`?[0-9a-f]{6,40}`?"
 _GIT_CONTEXT = re.compile(
     r"分支|branch|\bmain\b|\bmaster\b|\bpr\b|#\d+|pull request|\bgit\b|\bgh\b|\b[0-9a-f]{7,40}\b", re.I)
 
+# 測試 as a modifier names a mode, data or an account, not tests: "測試模式下重送通過", "測試資料庫上 12 項全過".
+_TEST_ZH = r"測試(?!模式|資料|帳號)"
+
 _PATTERNS = {
     "tests": re.compile(
-        rf"(?:測試|全套|\b(?:tests?|testing|spec|phpunit|pytest|vitest|jest|unit|e2e|smoke)\b"
+        rf"(?:{_TEST_ZH}|全套|\b(?:tests?|testing|spec|phpunit|pytest|vitest|jest|unit|e2e|smoke)\b"
         # a PHPUnit class name, also glued to Chinese ("已重跑LoginTest 並通過")
         rf"|(?-i:(?<![A-Za-z0-9_])[A-Z][A-Za-z0-9]*Tests?(?![A-Za-z0-9_]))){_SPAN}"
         r"(?:全部通過|都通過|全通過|全過|都過"
@@ -176,7 +179,7 @@ _FAILING = re.compile(r"\b[1-9]\d*\s*(?:failed|failures?|errors?)\b|[1-9]\d*\s*(
 # end-of-turn messages, 16 such counts had no test word in their sentence; the 6 that were not tests all named
 # their subject in the sentence or the one before it, the 10 that were tests never did.
 _TEST_WORD = re.compile(
-    r"測試|全套|案例|(?i:\b(?:tests?|testing|spec|suite|phpunit|pytest|vitest|jest|unit|e2e|smoke|pass(?:ed|es|ing)?)\b)"
+    rf"{_TEST_ZH}|全套|案例|(?i:\b(?:tests?|testing|spec|suite|phpunit|pytest|vitest|jest|unit|e2e|smoke|pass(?:ed|es|ing)?)\b)"
     r"|(?<![A-Za-z0-9_])[A-Z][A-Za-z0-9]*Tests?(?![A-Za-z0-9_])")
 _NOT_TESTS = re.compile(r"瀏覽器|browser|migrat|審核|影片|手動|人工|manual", re.I)
 # A sentence dated on another day reports history ("PR #3，2026-04-16 已 merge 進 main", "a note from 2026-07-27
