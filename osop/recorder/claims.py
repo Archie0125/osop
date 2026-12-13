@@ -94,7 +94,7 @@ _SHA = r"`?[0-9a-f]{6,40}`?"
 _GIT_CONTEXT = re.compile(
     r"分支|branch|\bmain\b|\bmaster\b|\bpr\b|#\d+|pull request|\bgit\b|\bgh\b|\b[0-9a-f]{7,40}\b", re.I)
 
-# 測試 as a modifier names a mode, data or an account, not tests: "測試模式下重送通過", "測試資料庫上 12 項全過".
+# 測試 as a modifier names a mode, data or an account, not tests: "測試模式下重送通過", "改用測試帳號登入後通過".
 _MODIFIED = "模式|資料|帳號"
 _TEST_ZH = rf"測試(?!{_MODIFIED})"
 _TEST_MODIFIER = re.compile(rf"測試(?:{_MODIFIED})")
@@ -184,6 +184,9 @@ _TEST_WORD = re.compile(
     rf"{_TEST_ZH}|全套|案例|(?i:\b(?:tests?|testing|spec|suite|phpunit|pytest|vitest|jest|unit|e2e|smoke|pass(?:ed|es|ing)?)\b)"
     r"|(?<![A-Za-z0-9_])[A-Z][A-Za-z0-9]*Tests?(?![A-Za-z0-9_])")
 _NOT_TESTS = re.compile(r"瀏覽器|browser|migrat|審核|影片|手動|人工|manual", re.I)
+# Phones and hands-on checks count only in the claim's own sentence: a session about phones mentions them all the
+# time, and "7 支全部通過" after a sentence about a phone may still count tests.
+_NOT_TESTS_HERE = re.compile(r"手機|實際操作")
 # A sentence dated on another day reports history ("PR #3，2026-04-16 已 merge 進 main", "a note from 2026-07-27
 # says … were committed"), not this session's work. A date inside a branch name or a path ("wip/release-2026-11-06",
 # "docs/2026-10-25.md") does not date the sentence; a full stop that ends the sentence after it does not glue it.
@@ -252,8 +255,9 @@ def find_claims(message: str, session_days: Collection[str] | None = None) -> li
                 continue
             if kind == "tests" and (_FAILING.search(sentence) or _PASSES_OBJECT.match(sentence, m.start())):
                 continue
-            if kind == "tests" and not _TEST_WORD.search(sentence) and _NOT_TESTS.search(
-                    (sents[i - 1] if i else "") + " " + sentence):
+            if kind == "tests" and not _TEST_WORD.search(sentence) and (
+                    _NOT_TESTS_HERE.search(sentence)
+                    or _NOT_TESTS.search((sents[i - 1] if i else "") + " " + sentence)):
                 continue
             if kind == "merge" and not _GIT_CONTEXT.search(sentence):
                 continue

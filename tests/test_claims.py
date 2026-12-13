@@ -52,6 +52,8 @@ def _kinds(text: str) -> list[str]:
     "瀏覽器測試 19 項全過", "前端 38 個、worker（Python）23 個全過",
     "已修正 migration。\n151 passed, exit 0.",  # "passed" is a test word: the migration before it does not matter
     "換成測試資料庫後，相關測試 37 個全過", "測試模式的 12 個測試都通過",  # 測試 as a modifier, then as tests
+    "手機上跑完 e2e，14 個全過",  # a test word beside the phone
+    "先把那台手機接回充電座。\n42 支全過",  # a phone only in the sentence before
 ])
 def test_tests_pass_claims(text):
     assert _kinds(text) == ["tests"]
@@ -144,6 +146,8 @@ def test_one_sentence_can_hold_several_claims():
     # 測試 as a modifier names a mode, data or an account
     "沙盒用測試模式重送一次後通過", "在測試資料庫上用瀏覽器點完整個流程，9 項全過", "改用測試帳號登入後通過",
     "先用測試模式確認退款能通過，這批訂單 6/6 通過風控",  # main has no claim here; the later count must not become one
+    # a count of phones or hands-on checks, named in the claim's own sentence
+    "平板和手機輪流接上，8 支都過", "實際操作過一輪，6 項全過：開啟、搜尋、送出",
 ])
 def test_not_claims(text):
     assert _kinds(text) == [], text
