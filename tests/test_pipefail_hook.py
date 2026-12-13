@@ -6,6 +6,7 @@ The package does not install it: wiring it into settings.json is the owner's dec
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -211,9 +212,10 @@ def _bash_major() -> int:
     bash = _bash()
     if bash is None:
         return 0
-    out = subprocess.run([bash, "--noprofile", "--norc", "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True,
-                         text=True, timeout=60)
-    return int(out.stdout.strip() or 0)
+    # `--version` runs no startup file: `-c` would still run $BASH_ENV, which may print
+    out = subprocess.run([bash, "--version"], capture_output=True, text=True, timeout=60)
+    version = re.search(r"version (\d+)\.", out.stdout)
+    return int(version.group(1)) if version else 0
 
 
 def _run_with_fake_pytest(command: str, printed: str, status: int) -> subprocess.CompletedProcess:
