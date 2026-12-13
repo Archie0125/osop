@@ -80,11 +80,18 @@ def test_a_workflow_runs_agents_are_recorded_under_the_turn_that_started_it(tmp_
     assert "3 passed" in render_receipt(parsed, source=session)
 
 
-def test_the_agents_of_a_resumed_workflow_run_go_under_the_call_made_before_they_started(tmp_path):
+@pytest.mark.parametrize("resume_has_time, expected", [
+    (True, [["echo first"], ["echo after-resume"]]),
+    # A call whose time is unknown takes no agent from the earlier call
+    (False, [["echo after-resume", "echo first"], []]),
+])
+def test_the_agents_of_a_resumed_workflow_run_go_under_the_call_made_before_they_started(
+        tmp_path, resume_has_time, expected):
     def launch(tid, at, text):
         return [
             {"type": "user", "timestamp": f"2026-12-09T{at}:00Z", "message": {"role": "user", "content": text}},
-            {"type": "assistant", "timestamp": f"2026-12-09T{at}:01Z", "message": {"content": [
+            {"type": "assistant", "timestamp": f"2026-12-09T{at}:01Z" if tid == "w1" or resume_has_time else None,
+             "message": {"content": [
                 {"type": "tool_use", "id": tid, "name": "Workflow", "input": {"script": "..."}}]}},
             {"type": "user", "timestamp": f"2026-12-09T{at}:02Z", "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": tid, "content": "Run ID: wf_1a2b3c4d-5e6"}]}},
@@ -100,8 +107,8 @@ def test_the_agents_of_a_resumed_workflow_run_go_under_the_call_made_before_they
         ])
 
     launchers = [n for n in parse_transcript(session)["nodes"] if any(tc.tool == "Workflow" for tc in n.tool_calls)]
-    assert [[tc.input.get("command") for n in _walk(launcher.children) for tc in n.tool_calls]
-            for launcher in launchers] == [["echo first"], ["echo after-resume"]]
+    assert [sorted(tc.input.get("command") for n in _walk(launcher.children) for tc in n.tool_calls)
+            for launcher in launchers] == expected
 
 
 @pytest.mark.parametrize("orphan, child", [("a", "b"), ("z", "b")])

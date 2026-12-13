@@ -605,8 +605,15 @@ def _agent_call_ids(path: Path) -> set[str]:
 
 
 def _launcher(launches: list[tuple[str, PhaseNode]], fallback: PhaseNode, started: str) -> PhaseNode:
-    """A resumed run reports its id again, so an agent goes under the last call made before it started."""
-    before = [p for at, p in launches if _ms_between(at, started) >= 0]
+    """A resumed run reports its id again, so an agent goes under the last call made before it started. A call
+    whose time cannot be compared (missing, malformed) never takes an agent from an earlier call."""
+    def not_after(at: str) -> bool:
+        try:
+            return datetime.fromisoformat(at.replace("Z", "+00:00")) <= datetime.fromisoformat(
+                started.replace("Z", "+00:00"))
+        except (ValueError, TypeError, AttributeError):  # TypeError: one has a time zone, the other not
+            return False
+    before = [p for at, p in launches if not_after(at)]
     return before[-1] if before else launches[0][1] if launches else fallback
 
 
