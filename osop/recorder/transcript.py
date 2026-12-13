@@ -16,9 +16,10 @@ from __future__ import annotations
 import html
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -554,13 +555,14 @@ def parse_transcript(path: Path, subagent_root: Path | None = None, _state: _Par
     # "Linked" means spawned by an Agent call in ANY transcript of this session, including orphans:
     # an orphan's own children get attached through the orphan and must not be added twice.
     if is_top_level and phases:
-        sub_paths = sorted(subagent_root.glob("agent-*.jsonl"))
-        spawn_ids = {tid for p in [path, *sub_paths] for tid in _agent_call_ids(p)}
-        spawned = {subagents[tid] for tid in spawn_ids if tid in subagents}
-        ids = [sub_path.stem[len("agent-"):] for sub_path in sub_paths]
-        # Roots first (nothing spawned them), so their children attach under them, not as orphans.
-        for sub_id in [i for i in ids if i not in spawned] + [i for i in ids if i in spawned]:
-            _attach_subagent(phases[-1], subagent_root, sub_id, f"unlinked-{sub_id}", state)
+        _attach_unlinked(phases[-1], [path], subagent_root, subagents, "unlinked", state)
+        # The agents a Workflow run starts live in workflows/<run id>/, and no Agent call names them. They go under
+        # the turn whose Workflow call reported that run id, else under the last turn.
+        for run_dir in sorted(subagent_root.glob("workflows/wf_*")):
+            launches = [(tc.started_at, p) for p in phases for tc in p.tool_calls
+                        if tc.tool == "Workflow" and f"Run ID: {run_dir.name}" in tc.output]
+            _attach_unlinked(partial(_launcher, launches, phases[-1]), [], run_dir, _subagent_index(run_dir),
+                             "workflow", state)
 
     started = phases[0].started_at if phases else first_ts
     ended = phases[-1].ended_at if phases else last_ts
@@ -602,8 +604,34 @@ def _agent_call_ids(path: Path) -> set[str]:
         return set()
 
 
-def _attach_subagent(parent: PhaseNode, subagent_root: Path, sub_id: str, prefix: str,
+def _launcher(launches: list[tuple[str, PhaseNode]], fallback: PhaseNode, started: str) -> PhaseNode:
+    """A resumed run reports its id again, so an agent goes under the last call made before it started. A call
+    whose time cannot be compared (missing, malformed) never takes an agent from an earlier call."""
+    def not_after(at: str) -> bool:
+        try:
+            return datetime.fromisoformat(at.replace("Z", "+00:00")) <= datetime.fromisoformat(
+                started.replace("Z", "+00:00"))
+        except (ValueError, TypeError, AttributeError):  # TypeError: one has a time zone, the other not
+            return False
+    before = [p for at, p in launches if not_after(at)]
+    return before[-1] if before else launches[0][1] if launches else fallback
+
+
+def _attach_unlinked(parent: PhaseNode | Callable[[str], PhaseNode], spawners: list[Path], subagent_root: Path,
+                     subagents: dict[str, str], prefix: str, state: _ParseState) -> None:
+    """Attach every sub-agent transcript in subagent_root that is not attached yet. Roots first (neither spawners
+    nor another transcript there spawned them), so their children attach under them, not as orphans."""
+    sub_paths = sorted(subagent_root.glob("agent-*.jsonl"))
+    spawn_ids = {tid for p in [*spawners, *sub_paths] for tid in _agent_call_ids(p)}
+    spawned = {subagents[tid] for tid in spawn_ids if tid in subagents}
+    ids = [sub_path.stem[len("agent-"):] for sub_path in sub_paths]
+    for sub_id in [i for i in ids if i not in spawned] + [i for i in ids if i in spawned]:
+        _attach_subagent(parent, subagent_root, sub_id, f"{prefix}-{sub_id}", state)
+
+
+def _attach_subagent(parent: PhaseNode | Callable[[str], PhaseNode], subagent_root: Path, sub_id: str, prefix: str,
                      state: _ParseState) -> None:
+    """parent may be chosen by the sub-agent's start time."""
     sub_path = subagent_root / f"agent-{sub_id}.jsonl"
     if sub_id in state.attached:
         return
@@ -617,6 +645,8 @@ def _attach_subagent(parent: PhaseNode, subagent_root: Path, sub_id: str, prefix
     except Exception as e:  # noqa: BLE001 — one malformed file must not lose the session; it is reported
         state.skipped.append((sub_path.name, f"{type(e).__name__}: {e}"))
         return
+    if callable(parent):
+        parent = parent(sub["started_at"])
     # Every transcript numbers its phases from 1, so prefix the sub-agent's ids.
     _prefix_ids(sub["nodes"], prefix)
     for child in sub["nodes"]:
