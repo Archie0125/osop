@@ -6,6 +6,7 @@ The package does not install it: wiring it into settings.json is the owner's dec
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -207,6 +208,16 @@ def _bash() -> str | None:
     return shutil.which("bash")
 
 
+def _bash_major() -> int:
+    bash = _bash()
+    if bash is None:
+        return 0
+    # `--version` runs no startup file: `-c` would still run $BASH_ENV, which may print
+    out = subprocess.run([bash, "--version"], capture_output=True, timeout=60)
+    version = re.search(rb"(\d+)\.\d+\.\d+", out.stdout)  # the header's words are translated, the number is not
+    return int(version.group(1)) if version else 0
+
+
 def _run_with_fake_pytest(command: str, printed: str, status: int) -> subprocess.CompletedProcess:
     fake = f"pytest() {{ printf '%s\\n' '{printed}'; return {status}; }}; "
     return subprocess.run([_bash(), "--noprofile", "--norc", "-c", fake + command], capture_output=True,
@@ -367,8 +378,12 @@ def test_these_get_no_echo(command):
 
 @pytest.mark.skipif(_bash() is None, reason="needs bash")
 @pytest.mark.parametrize("status", [0, 1])
-@pytest.mark.parametrize("command", ["pytest -q; true", "pytest -q 2>&1 | tail -1; true", "pytest -q | head -1\nfalse",
-                                     "pytest -q |&\n  tail -1; true"])
+@pytest.mark.parametrize("command", [
+    "pytest -q; true", "pytest -q 2>&1 | tail -1; true", "pytest -q | head -1\nfalse",
+    # macOS ships bash 3.2, where `|&` (bash 4) is a syntax error as written too
+    pytest.param("pytest -q |&\n  tail -1; true",
+                 marks=pytest.mark.skipif(_bash_major() < 4, reason="|& needs bash 4")),
+])
 def test_under_bash_the_echo_prints_the_tests_status_and_the_call_exits_as_written(command, status):
     runner = f"pytest() {{ seq 1 200000 || return; return {status}; }}; "
     echoed = with_status_echo(command)
