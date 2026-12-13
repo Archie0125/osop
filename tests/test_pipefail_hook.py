@@ -213,8 +213,8 @@ def _bash_major() -> int:
     if bash is None:
         return 0
     # `--version` runs no startup file: `-c` would still run $BASH_ENV, which may print
-    out = subprocess.run([bash, "--version"], capture_output=True, text=True, timeout=60)
-    version = re.search(r"version (\d+)\.", out.stdout)
+    out = subprocess.run([bash, "--version"], capture_output=True, timeout=60)
+    version = re.search(rb"(\d+)\.\d+\.\d+", out.stdout)  # the header's words are translated, the number is not
     return int(version.group(1)) if version else 0
 
 
