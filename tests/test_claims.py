@@ -51,7 +51,7 @@ def _kinds(text: str) -> list[str]:
     "JS 224、PHP 63 passed", "測試 15 條綠", "單獨重跑那個檔是 45/45 全過",
     "瀏覽器測試 19 項全過", "前端 38 個、worker（Python）23 個全過",
     "已修正 migration。\n151 passed, exit 0.",  # "passed" is a test word: the migration before it does not matter
-    "換成測試資料庫後，相關測試 20 個全過", "測試模式的 12 個測試都通過",  # 測試 as a modifier, then as tests
+    "換成測試資料庫後，相關測試 37 個全過", "測試模式的 12 個測試都通過",  # 測試 as a modifier, then as tests
 ])
 def test_tests_pass_claims(text):
     assert _kinds(text) == ["tests"]
