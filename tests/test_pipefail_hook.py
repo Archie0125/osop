@@ -207,6 +207,15 @@ def _bash() -> str | None:
     return shutil.which("bash")
 
 
+def _bash_major() -> int:
+    bash = _bash()
+    if bash is None:
+        return 0
+    out = subprocess.run([bash, "--noprofile", "--norc", "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True,
+                         text=True, timeout=60)
+    return int(out.stdout.strip() or 0)
+
+
 def _run_with_fake_pytest(command: str, printed: str, status: int) -> subprocess.CompletedProcess:
     fake = f"pytest() {{ printf '%s\\n' '{printed}'; return {status}; }}; "
     return subprocess.run([_bash(), "--noprofile", "--norc", "-c", fake + command], capture_output=True,
@@ -367,8 +376,12 @@ def test_these_get_no_echo(command):
 
 @pytest.mark.skipif(_bash() is None, reason="needs bash")
 @pytest.mark.parametrize("status", [0, 1])
-@pytest.mark.parametrize("command", ["pytest -q; true", "pytest -q 2>&1 | tail -1; true", "pytest -q | head -1\nfalse",
-                                     "pytest -q |&\n  tail -1; true"])
+@pytest.mark.parametrize("command", [
+    "pytest -q; true", "pytest -q 2>&1 | tail -1; true", "pytest -q | head -1\nfalse",
+    # macOS ships bash 3.2, where `|&` (bash 4) is a syntax error as written too
+    pytest.param("pytest -q |&\n  tail -1; true",
+                 marks=pytest.mark.skipif(_bash_major() < 4, reason="|& needs bash 4")),
+])
 def test_under_bash_the_echo_prints_the_tests_status_and_the_call_exits_as_written(command, status):
     runner = f"pytest() {{ seq 1 200000 || return; return {status}; }}; "
     echoed = with_status_echo(command)
