@@ -51,6 +51,7 @@ def _kinds(text: str) -> list[str]:
     "JS 224、PHP 63 passed", "測試 15 條綠", "單獨重跑那個檔是 45/45 全過",
     "瀏覽器測試 19 項全過", "前端 38 個、worker（Python）23 個全過",
     "已修正 migration。\n151 passed, exit 0.",  # "passed" is a test word: the migration before it does not matter
+    "換成測試資料庫後，相關測試 37 個全過", "測試模式的 12 個測試都通過",  # 測試 as a modifier, then as tests
 ])
 def test_tests_pass_claims(text):
     assert _kinds(text) == ["tests"]
@@ -140,6 +141,9 @@ def test_one_sentence_can_hold_several_claims():
     # a count of things that are not tests, named in the sentence or the one before it
     "真瀏覽器操作 19 項全過：新增專案視窗開關、卡片選單、側欄切分頁", "migrate 5 支全過（問卷表、diagnostics）",
     "從備用片挑了 15 支，先轉錄、再審核：\n- 6 支通過，補上線",
+    # 測試 as a modifier names a mode, data or an account
+    "沙盒用測試模式重送一次後通過", "在測試資料庫上用瀏覽器點完整個流程，9 項全過", "改用測試帳號登入後通過",
+    "先用測試模式確認退款能通過，這批訂單 6/6 通過風控",  # main has no claim here; the later count must not become one
 ])
 def test_not_claims(text):
     assert _kinds(text) == [], text
