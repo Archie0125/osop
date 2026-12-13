@@ -80,6 +80,30 @@ def test_a_workflow_runs_agents_are_recorded_under_the_turn_that_started_it(tmp_
     assert "3 passed" in render_receipt(parsed, source=session)
 
 
+def test_the_agents_of_a_resumed_workflow_run_go_under_the_call_made_before_they_started(tmp_path):
+    def launch(tid, at, text):
+        return [
+            {"type": "user", "timestamp": f"2026-12-09T{at}:00Z", "message": {"role": "user", "content": text}},
+            {"type": "assistant", "timestamp": f"2026-12-09T{at}:01Z", "message": {"content": [
+                {"type": "tool_use", "id": tid, "name": "Workflow", "input": {"script": "..."}}]}},
+            {"type": "user", "timestamp": f"2026-12-09T{at}:02Z", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": "Run ID: wf_1a2b3c4d-5e6"}]}},
+        ]
+    session = _jsonl(tmp_path / "s.jsonl", launch("w1", "10:00", "run it") + launch("w2", "10:30", "resume it"))
+    run = tmp_path / "s" / "subagents" / "workflows" / "wf_1a2b3c4d-5e6"
+    run.mkdir(parents=True)
+    for name, at in [("first", "10:01"), ("after-resume", "10:31")]:
+        _jsonl(run / f"agent-{name}.jsonl", [
+            {"type": "user", "timestamp": f"2026-12-09T{at}:00Z", "message": {"role": "user", "content": name}},
+            {"type": "assistant", "timestamp": f"2026-12-09T{at}:01Z", "message": {"content": [
+                {"type": "tool_use", "id": f"b-{name}", "name": "Bash", "input": {"command": f"echo {name}"}}]}},
+        ])
+
+    launchers = [n for n in parse_transcript(session)["nodes"] if any(tc.tool == "Workflow" for tc in n.tool_calls)]
+    assert [[tc.input.get("command") for n in _walk(launcher.children) for tc in n.tool_calls]
+            for launcher in launchers] == [["echo first"], ["echo after-resume"]]
+
+
 @pytest.mark.parametrize("orphan, child", [("a", "b"), ("z", "b")])
 def test_linked_child_of_an_unlinked_subagent_is_counted_once(tmp_path, orphan, child):
     session = _jsonl(tmp_path / "s.jsonl", [
