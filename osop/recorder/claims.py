@@ -95,11 +95,13 @@ _GIT_CONTEXT = re.compile(
     r"分支|branch|\bmain\b|\bmaster\b|\bpr\b|#\d+|pull request|\bgit\b|\bgh\b|\b[0-9a-f]{7,40}\b", re.I)
 
 # 測試 as a modifier names a mode, data or an account, not tests: "測試模式下重送通過", "測試資料庫上 12 項全過".
-_TEST_ZH = r"測試(?!模式|資料|帳號)"
+_MODIFIED = "模式|資料|帳號"
+_TEST_ZH = rf"測試(?!{_MODIFIED})"
+_TEST_MODIFIER = re.compile(rf"測試(?:{_MODIFIED})")
 
 _PATTERNS = {
     "tests": re.compile(
-        rf"(?:{_TEST_ZH}|全套|\b(?:tests?|testing|spec|phpunit|pytest|vitest|jest|unit|e2e|smoke)\b"
+        rf"(?:測試|全套|\b(?:tests?|testing|spec|phpunit|pytest|vitest|jest|unit|e2e|smoke)\b"
         # a PHPUnit class name, also glued to Chinese ("已重跑LoginTest 並通過")
         rf"|(?-i:(?<![A-Za-z0-9_])[A-Z][A-Za-z0-9]*Tests?(?![A-Za-z0-9_]))){_SPAN}"
         r"(?:全部通過|都通過|全通過|全過|都過"
@@ -205,6 +207,11 @@ def find_claims(message: str, session_days: Collection[str] | None = None) -> li
             # starts in quotes ("「LoginTest」已重跑並通過") is a claim too, unless another sits wholly inside them.
             m = _outside_quotes(_PATTERNS[kind], sentence)
             if m is None:
+                continue
+            # A claim that rests only on a modifier 測試 is dropped here, not skipped in the pattern: skipping it there
+            # would let a later count in the sentence ("…，訂單 9/9 通過風控") become the claim where there was none.
+            if (kind == "tests" and _TEST_MODIFIER.match(m.group(0))
+                    and not _PATTERNS[kind].search(sentence, m.start() + 2)):
                 continue
             seps = list(_CLAUSE_END.finditer(sentence, 0, m.start()))
             own_start = seps[-1].end() if seps else 0
